@@ -1,0 +1,31 @@
+Setup Assistant hands the password of the first user to the device key bag, and nothing unlocks the bag at the next login: widgets stay
+empty, secd cannot encrypt and Apple Account tokens are not saved. On macOS the password is accepted without locking the bag.
+--- a/NativeKeyStoreEvents.cpp
++++ b/NativeKeyStoreEvents.cpp
+@@ -461,7 +461,10 @@
+     auto cb = makeKeybagCallbacks();
+     KeybagLockGuard guard;
+     if (passcodeResetRequested()) return gKeybag.reset(cb);
+-    return gKeybag.loadFromSlots(slot0, slot1, cb);
++    int32_t rc = gKeybag.loadFromSlots(slot0, slot1, cb);
++    // A bag locked by an earlier version (see kSelChangeSecret) can never be opened again.
++    if (perUserNotFoundEnabled() && gKeybag.isInitialized() && gKeybag.hasPasscode()) rc = gKeybag.reset(cb);
++    return rc;
+ }
+ 
+ extern "C" int32_t native_aks_verify_passcode_kernel(const uint8_t *passcode, size_t len) {
+@@ -810,6 +813,14 @@
+                 rc = perUserNotFoundEnabled() ? kAksNotFound : kAksUnsupported;
+                 break;
+             }
++            // macOS passes the password of the first user here, but nothing hands it back at login: the bag would stay locked after the
++            // next start. Accept it without locking anything; logins are verified by OpenDirectory.
++            if (perUserNotFoundEnabled() && !snapshotKeybag().hasPasscode) {
++                args->scalarOutput[0] = 0;
++                args->scalarOutputCount = 1;
++                rc = kIOReturnSuccess;
++                break;
++            }
+             // Reject KEK-based secret changes (unsupported without hardware SEP).
+             if (args->scalarInput[8] != 0) {
+                 rc = kAksUnsupported;

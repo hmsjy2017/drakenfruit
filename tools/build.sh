@@ -45,7 +45,9 @@ sources)
   mkdir -p "$WORK/fw" "$WORK/fw-gpu"; while read -r sum name url; do download "$sum" "$WORK/fw/$name" "$url"; done < "$ROOT/tools/firmware.txt"
   run './unixnu defconfig --device /work/device dragon_q8b_macos_defconfig; ./unixnu fetch
     cd /work/Ath12kWifi; [ -d deps/linux/drivers/net/wireless/mediatek/mt76 ] || { bash tools/fetch-sources.sh; git -C deps/linux sparse-checkout add drivers/net/wireless/mediatek/mt76; }' ;;
-kernel) run './unixnu defconfig --device /work/device dragon_q8b_macos_defconfig; ./unixnu tree; ./unixnu build kernel' ;;
+kernel)
+  run 'git -C drivers/AppleKeyStoreState checkout -q .; git -C drivers/AppleKeyStoreState apply /work/device/patches/keystore/*.patch
+    ./unixnu defconfig --device /work/device dragon_q8b_macos_defconfig; ./unixnu tree; ./unixnu build kernel' ;;
 efi)
   run 'git -C drivers/DarwinBoot checkout -q .; git -C drivers/DarwinBoot apply /work/device/patches/efi/*.patch
     ./unixnu build package --target RELEASE
