@@ -85,8 +85,9 @@ data_on_disk = true
 # No boot menu and no text: straight to the logo (device/patches/efi/boot-logo.patch)
 boot_menu = false
 timeout = 0
-# softwareupdated: a system update would break the installation (patches/xnu/deny-by-name.patch)
-kernel_args = ["wifi-hw-csum=0", "awdl=1", "deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,softwareupdated", "geni-uart=0x884000", "dload-reg=0x1fd3000", "timebase-hz=24000000", "smp=1", "fast-cpus=0xf0", "armcpu-self-ipi=1",
+# softwareupdated: a system update would break the installation (patches/xnu/deny-by-name.patch);
+# SoftwareUpdateNotificationManager: without it, it says "Your Mac has been updated" after every start
+kernel_args = ["wifi-hw-csum=0", "awdl=1", "deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,softwareupdated,SoftwareUpdateNotificationManager", "geni-uart=0x884000", "dload-reg=0x1fd3000", "timebase-hz=24000000", "smp=1", "fast-cpus=0xf0", "armcpu-self-ipi=1",
   # In-kernel key store: there are no device passcodes, the wrapping key is random, lives on Data and is created on first start.
   # aks-keybag=1: Setup Assistant asks it for the disk owner, without an answer it stops at "Manually Reformatted Disk Detected".
   # No aks-sls=3, that is for iPadOS.

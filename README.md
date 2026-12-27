@@ -2,6 +2,13 @@
 <h1 align="center">Drakenfruit</h1>
 <p align="center">macOS 27 on the <a href="https://radxa.com/products/dragon/q8b/">Radxa Dragon Q8B</a>. Native: no virtual machine, no hypervisor.</p>
 
+<p align="center"><a href="docs/img/demo.mp4"><img src="docs/img/demo.webp" width="800" alt="The board starts, macOS shows the desktop, Safari opens Wikipedia and its window is dragged around"></a><br>
+<sub>From the Radxa logo to Safari in one take, captured from HDMI. Click for the 1080p60 video.</sub></p>
+
+| <a href="docs/img/about.jpg"><img src="docs/img/about.jpg" alt="About window and Terminal: macOS 27.3 on Snapdragon 8cx Gen 3, SIP enabled"></a> | <a href="docs/img/webgl.jpg"><img src="docs/img/webgl.jpg" alt="WebGL aquarium in Safari at 60 fps"></a> | <a href="docs/img/maps.jpg"><img src="docs/img/maps.jpg" alt="Maps and Control Center with Wi-Fi, Bluetooth and AirDrop"></a> |
+|:---:|:---:|:---:|
+| 8 cores, 15 GiB, SIP enabled | WebGL in Safari, 60 fps | Maps; Wi-Fi, Bluetooth, AirDrop |
+
 ## Install
 
 Start Linux on the board from a USB stick or a microSD card (preferably [Armbian](https://armbian.com/boards/radxa-dragon-q8b)) and run:
@@ -17,20 +24,37 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 > - Never update from System Settings. Updates are blocked; run the installer again instead.
 > - Do not sign in with your main Apple Account, [it may get blocked](docs/install.md#apple-account).
 
+> [!TIP]
+> **Want Wi-Fi, Bluetooth and AirDrop?** The board comes without a wireless module. Put a **MediaTek MT7922** (also sold as **AMD RZ616**)
+> with antennas into its M.2 E-key slot: this port has drivers for it. No other module was tested.
+
 ## Status
 
-| | Works | Does not work |
-|---|---|---|
-| **System** | macOS 27.3, SIP, shutdown, restart, starts in under a minute | sleep, updates in System Settings |
-| **CPU, memory** | 8 cores, fast ones first; 15 of 16 GiB | |
-| **GPU** | Metal, OpenGL 4.1, WebGL, 60 fps | drawing queued by the GPU itself, except triangles |
-| **Displays** | native resolution (tried 1080p and 1440p on HDMI, 4K on USB-C), one USB-C monitor on either port, hot plug | changing the HDMI mode without a restart, two USB-C monitors |
-| **Sound** | HDMI, USB-C monitors, 3.5 mm, Bluetooth | 3.5 mm microphone and jack detection |
-| **Ports** | NVMe, USB, both Ethernet ports | |
-| **Wireless**, with an MT7922 module | Wi-Fi, Bluetooth, AirDrop both ways | fast AirDrop (0.2 MB/s now) |
-| **Security** | software key store instead of the Secure Enclave | FileVault, Apple Pay and everything that needs real hardware keys |
+**Works**
 
-Not tested: FaceTime, iMessage, protected video, QuickTime recording, boards with 8 or 32 GB. What comes next: [roadmap](docs/roadmap.md).
+- **System**: macOS 27.3 with SIP, shutdown and restart; about 20 seconds from the Radxa logo to the desktop
+- **CPU and memory**: all 8 cores, the fast ones first; 15 of 16 GiB
+- **Graphics**: Metal, OpenGL 4.1, WebGL, desktop at 60 fps, screen recording
+- **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), with hot plug on USB-C
+- **Sound**: HDMI, USB-C monitors, 3.5 mm output, Bluetooth
+- **Ports**: NVMe, USB, both Ethernet ports
+- **Wireless**, with the module above: Wi-Fi, Bluetooth, AirDrop both ways
+- **App Store** with an Apple Account
+- **Keychain**, on a software key store instead of the Secure Enclave
+
+**Does not work**
+
+- Sleep
+- Updates from System Settings: they are blocked, run the installer again instead
+- Apple Account in System Settings, and so iCloud, iMessage and FaceTime
+- FileVault, Apple Pay and everything else that needs real hardware keys
+- Protected (FairPlay) video
+- Satellite view in Maps: the picture freezes
+- Changing the HDMI mode without a restart
+- Location and the automatic time zone
+- 3.5 mm microphone and jack detection
+
+Only the 16 GB board was tested, not the 8 and 32 GB ones. What comes next: [roadmap](docs/roadmap.md).
 
 ## Performance
 

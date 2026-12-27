@@ -1,5 +1,8 @@
 # Hardware and how the port works
 
+UniXNU profile `macos-27.3-26C5035r`: arm64e, 16 KiB CPU pages. The board starts through its stock UEFI, the firmware is not changed. The
+closest relative is the UniXNU port `ccmd16/UniXNU-yoga-slim7x`.
+
 Measured on the board in Linux (Radxa OS based on Ubuntu 26.04, kernel 7.0.11-10-qcom, EL1).
 
 | What | Value |
@@ -60,6 +63,7 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   press of the button. Sleep is disabled (`sleep-disabled`), the menu item does nothing.
 - System updates are blocked: the kernel does not run any program named `softwareupdated` (`deny-by-name.patch`, `deny-exec` in
   `device/board.toml`). An update would replace the system volume with one that this kernel does not match.
+  `SoftwareUpdateNotificationManager` is blocked too: it announced a finished update after every start.
 
 ## Metal
 
@@ -67,6 +71,10 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   ArmSmmu4K of UniXNU with changes for Adreno 690 (`device/patches/gpu`, `device/package/DragonGpu.cpp`).
 - Our change of metal2vulkan (`patches/metal2vulkan-cells.patch`): structures that hold plain data next to an array of textures with an
   index computed by the shader.
+
+- Drawing queued by the GPU itself (indirect command buffers) works only for triangles.
+- The satellite view in Maps freezes: every frame ends with an error of our Metal driver. The cause is not known yet.
+- FairPlay video does not play: the system cannot create a key request (error -42966).
 
 ## OpenGL
 
@@ -84,6 +92,8 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   blanking: the INTF block of display controller MDSS0 gives the scan line (`dragon_vblank`, `device/patches/display/vblank.patch`).
 - WindowServer counts the next frame from the reported display time, so that time is tied to the scanout. With the end of the copy
   reported instead it was 52 frames per second, not 60.
+- The HDMI mode is the one UEFI has chosen from the EDID at start. Nothing in the kernel handles HDMI hot plug, a new EDID or a mode change:
+  when the EDID was replaced on the fly, the board kept sending the old mode until the restart.
 
 ## USB-C: the second display
 
@@ -140,7 +150,8 @@ the GPU off between frames. Take a power supply with a reserve; a 90 W one was u
 ## AirDrop
 
 - AirDrop works over AWDL: `awdl0` is made by `vendor/sheng/wifi/WifiAwdl.cpp` on top of cfg80211 on the same MT7922. Receiving from a phone
-  and sending to a Mac were tested; a 4.3 MB photo took about 25 seconds.
+  and sending to a Mac were tested; a 4.3 MB photo took about 25 seconds. AWDL
+  frames go at basic rates, without HT MCS; the test was short and with poor antennas.
 - The Share menu and AirDrop need an unlocked key store. There is no Secure Enclave here; the software `AppleKeyStoreState` plays its part:
   the key is random, created on first start and kept on the Data volume. **So keys have no hardware protection.**
 - Some Apple services refuse to run in a virtual machine, while AMFI needs the `vmm-present` flag. `vmm-hide` in `board.toml` hides it from
