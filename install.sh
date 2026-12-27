@@ -86,13 +86,13 @@ check_apfs() {
   bold "Checking APFS support"
   if ! modprobe apfs 2>/dev/null; then
     echo "Building the APFS module (linux-apfs-rw) for kernel $(uname -r)"
-    local headers=/lib/modules/$(uname -r)/build src=$MNT-apfs
+    local headers=/lib/modules/$(uname -r)/build src; src=$(mktemp -d -p /var/tmp)   # /run is noexec in Armbian
     command -v make >/dev/null && command -v gcc >/dev/null || packages gcc make || true
     if [ ! -e "$headers/Makefile" ]; then
       packages "linux-headers-$(uname -r)" || packages "kernel-devel-$(uname -r)" || packages linux-aarch64-headers || true
     fi
     [ -e "$headers/Makefile" ] || die "no headers for the running kernel in $headers. Install them, or start another Linux (Radxa OS and Ubuntu work)."
-    rm -rf "$src"; mkdir -p "$src"; asset linux-apfs-rw.tar.gz "$src.tar.gz"
+    asset linux-apfs-rw.tar.gz "$src.tar.gz"
     tar xzf "$src.tar.gz" --strip-components=1 -C "$src"
     make -C "$src" > "$src.log" 2>&1 || { tail -20 "$src.log"; die "the APFS module does not build for this kernel; start another Linux"; }
     modprobe libcrc32c 2>/dev/null || true
@@ -243,7 +243,7 @@ main() {
   echo "Drakenfruit: macOS on the Radxa Dragon Q8B"
   ROOT=$(cd "$(dirname "${BASH_SOURCE[0]:-/}")" 2>/dev/null && pwd || true)
   if [ ! -f "$ROOT/tools/common.sh" ]; then   # started through curl | bash
-    ROOT=$(mktemp -d); curl -fsSL "https://codeload.github.com/wf1nder/drakenfruit/tar.gz/${REF:-refs/heads/main}" | tar xz --strip-components=1 -C "$ROOT"
+    ROOT=$(mktemp -d -p /var/tmp); curl -fsSL "https://codeload.github.com/wf1nder/drakenfruit/tar.gz/${REF:-refs/heads/main}" | tar xz --strip-components=1 -C "$ROOT"
   fi
   . "$ROOT/tools/common.sh"; ROOTFS=
   cat <<'EOF'
