@@ -1,6 +1,6 @@
 # Hardware and how the port works
 
-Measured on the board in Linux (Radxa OS, kernel 7.0.11-10-qcom, EL1).
+Measured on the board in Linux (Radxa OS based on Ubuntu 26.04, kernel 7.0.11-10-qcom, EL1).
 
 | What | Value |
 |---|---|

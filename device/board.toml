@@ -87,8 +87,10 @@ boot_menu = false
 timeout = 0
 # softwareupdated: a system update would break the installation (patches/xnu/deny-by-name.patch)
 kernel_args = ["wifi-hw-csum=0", "awdl=1", "deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,softwareupdated", "geni-uart=0x884000", "dload-reg=0x1fd3000", "timebase-hz=24000000", "smp=1", "fast-cpus=0xf0", "armcpu-self-ipi=1",
-  # In-kernel key store: there are no device passcodes, the wrapping key is random, lives on Data and is created on first start
-  "aks=1", "aks-sls=3", "aks-keybag=1", "aks-data-identity=2", "offline-key-events=1",
+  # In-kernel key store: there are no device passcodes, the wrapping key is random, lives on Data and is created on first start.
+  # No aks-sls=3 and aks-keybag=1: the first is for iPadOS, the second takes the login password but nothing unlocks it later, and macOS
+  # then finds the key store locked (empty widgets, secd cannot encrypt, Apple Account tokens are not saved)
+  "aks=1", "aks-data-identity=2", "offline-key-events=1",
   # vmm-present is needed by AMFI, but these services refuse to work in a "virtual machine", and this is real hardware.
   "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget",
   # Display: the CPU copies WindowServer frames into the framebuffer of UEFI

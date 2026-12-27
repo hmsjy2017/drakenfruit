@@ -1,6 +1,6 @@
 # Benchmarks
 
-The same 16 GB Dragon Q8B, 27 December 2026: macOS 27.3 (26C5035r) with this port against Ubuntu 26.04 (kernel 7.0.11, Mesa 26.2.7).
+The same 16 GB Dragon Q8B, 27 December 2026: macOS 27.3 (26C5035r) with this port against Radxa OS based on Ubuntu 26.04 (kernel 7.0.11, Mesa 26.2.7).
 The GPU runs at 547 MHz in macOS and at 690 MHz in Linux ([why](hardware.md#gpu-frequency-and-power)). Higher is better.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="img/compute-dark.svg"><img src="img/compute-light.svg" alt="CPU and memory, macOS against Linux; the numbers are in the table below"></picture>

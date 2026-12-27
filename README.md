@@ -24,7 +24,7 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 | **System** | macOS 27.3, SIP, shutdown, restart, starts in under a minute | sleep, updates in System Settings |
 | **CPU, memory** | 8 cores, fast ones first; 15 of 16 GiB | |
 | **GPU** | Metal, OpenGL 4.1, WebGL, 60 fps | drawing queued by the GPU itself, except triangles |
-| **Displays** | HDMI 1920x1080 and one monitor on either USB-C, hot plug | other HDMI resolutions, two USB-C monitors |
+| **Displays** | native resolution (tried 1080p and 1440p on HDMI, 4K on USB-C), one USB-C monitor on either port, hot plug | changing the HDMI mode without a restart, two USB-C monitors |
 | **Sound** | HDMI, USB-C monitors, 3.5 mm, Bluetooth | 3.5 mm microphone and jack detection |
 | **Ports** | NVMe, USB, both Ethernet ports | |
 | **Wireless**, with an MT7922 module | Wi-Fi, Bluetooth, AirDrop both ways | fast AirDrop (0.2 MB/s now) |
