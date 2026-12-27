@@ -2,8 +2,8 @@
 <h1 align="center">Drakenfruit</h1>
 <p align="center">macOS 27 on the <a href="https://radxa.com/products/dragon/q8b/">Radxa Dragon Q8B</a>. Native: no virtual machine, no hypervisor.</p>
 
-<p align="center"><a href="docs/img/demo.mp4"><img src="docs/img/demo.webp" width="800" alt="The board starts, macOS shows the desktop, Safari opens Wikipedia and its window is dragged around"></a><br>
-<sub>From the Radxa logo to Safari in one take, captured from HDMI. Click for the 1080p60 video.</sub></p>
+<p align="center"><a href="docs/img/demo.mp4?raw=true"><img src="docs/img/demo.webp" width="800" alt="The board starts, macOS shows the desktop, Safari opens Wikipedia and its window is dragged around"></a><br>
+<sub>From the Radxa logo to Safari in one take, captured from HDMI. Click to download it in 1080p60.</sub></p>
 
 | <a href="docs/img/about.jpg"><img src="docs/img/about.jpg" alt="About window and Terminal: macOS 27.3 on Snapdragon 8cx Gen 3, SIP enabled"></a> | <a href="docs/img/webgl.jpg"><img src="docs/img/webgl.jpg" alt="WebGL aquarium in Safari at 60 fps"></a> | <a href="docs/img/maps.jpg"><img src="docs/img/maps.jpg" alt="Maps and Control Center with Wi-Fi, Bluetooth and AirDrop"></a> |
 |:---:|:---:|:---:|
