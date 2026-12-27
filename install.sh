@@ -94,7 +94,7 @@ check_apfs() {
     [ -e "$headers/Makefile" ] || die "no headers for the running kernel in $headers. Install them, or start another Linux (Armbian and Radxa OS work)."
     asset linux-apfs-rw.tar.gz "$src.tar.gz"
     tar xzf "$src.tar.gz" --strip-components=1 -C "$src"
-    make -C "$src" > "$src.log" 2>&1 || { tail -20 "$src.log"; die "the APFS module does not build for this kernel; start another Linux"; }
+    make -j"$(nproc)" -C "$src" > "$src.log" 2>&1 || { tail -20 "$src.log"; die "the APFS module does not build for this kernel; start another Linux"; }
     modprobe libcrc32c 2>/dev/null || true
     insmod "$src/apfs.ko" || die "the APFS module does not load (see dmesg)"
   fi
@@ -266,6 +266,6 @@ EOF
   bold "Done in $(((SECONDS - start) / 60)) minutes."
   echo "Remove the USB stick or microSD card and restart. The first start takes a little longer."
   echo "System updates are blocked in macOS: update by running this installer again."
-  if [ -z "${YES:-}" ] && confirm "Restart now?"; then reboot; fi
+  if [ -z "${YES:-}" ] && confirm "Restart now?"; then systemctl reboot -i 2>/dev/null || reboot; fi
 }
 main "$@"
