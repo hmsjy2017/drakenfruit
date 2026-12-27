@@ -145,6 +145,9 @@ the GPU off between frames. Take a power supply with a reserve; a 90 W one was u
   the key is random, created on first start and kept on the Data volume. **So keys have no hardware protection.**
 - Some Apple services refuse to run in a virtual machine, while AMFI needs the `vmm-present` flag. `vmm-hide` in `board.toml` hides it from
   them.
+- Location does not work: `locationd` gets the scan results but never asks Apple's server for a position, so apps get `kCLErrorLocationUnknown`
+  and the time zone is not set by itself. To a process that sees the flag MobileGestalt says there is no Wi-Fi. With `locationd` in
+  `vmm-hide` it scans every channel instead of three, but still finds no position; something else is missing.
 
 ## Passwords
 

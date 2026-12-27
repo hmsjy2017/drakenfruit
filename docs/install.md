@@ -61,5 +61,8 @@ main one. Creating a new account from the board was refused.
   skip the sign-in.
 - **Another system starts.** Press F12 and choose the NVMe drive, or F2 > Radxa Platform Configuration > Boot Device Order > Prioritize UEFI
   Boot Order = Enabled.
+- **The clock shows Pacific time.** With Location Services on, macOS sets the time zone from the Wi-Fi networks around and Setup Assistant
+  does not ask. Location does not work here yet, so the zone stays US/Pacific. Set it with
+  `sudo systemsetup -settimezone Europe/Amsterdam` or in System Settings > General > Date & Time.
 - **macOS does not start.** Start Linux from the stick and run the installer again; *Update* keeps your files.
 - **The APFS module does not build.** The kernel of this Linux is too new or has no headers. Take another distribution.
