@@ -91,7 +91,7 @@ check_apfs() {
     if [ ! -e "$headers/Makefile" ]; then
       packages "linux-headers-$(uname -r)" || packages "kernel-devel-$(uname -r)" || packages linux-aarch64-headers || true
     fi
-    [ -e "$headers/Makefile" ] || die "no headers for the running kernel in $headers. Install them, or start another Linux (Radxa OS and Ubuntu work)."
+    [ -e "$headers/Makefile" ] || die "no headers for the running kernel in $headers. Install them, or start another Linux (Armbian, Radxa OS and Ubuntu work)."
     asset linux-apfs-rw.tar.gz "$src.tar.gz"
     tar xzf "$src.tar.gz" --strip-components=1 -C "$src"
     make -C "$src" > "$src.log" 2>&1 || { tail -20 "$src.log"; die "the APFS module does not build for this kernel; start another Linux"; }

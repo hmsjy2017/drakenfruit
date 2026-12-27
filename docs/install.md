@@ -6,7 +6,7 @@
   with less than 16 GB the installer adapts the memory map and warns you, with more the kernel uses about 15 GiB.
 - **NVMe drive, 128 GB or larger.** It is erased. About 70 GB go to the system volumes and to a build directory that updates need; macOS gets
   the rest, at most 1 TiB.
-- **Linux on a USB stick or a microSD card.** Tested with Ubuntu 26.04 for this board. Other arm64 distributions need either the `apfs`
+- **Linux on a USB stick or a microSD card.** Tested with Armbian 26.11 and Ubuntu 26.04 for this board. Other arm64 distributions need either the `apfs`
   module or headers of the running kernel, so that the installer can build the module. 1 GB of free space is enough.
 - **Internet**: 14 GB from Apple and about 1 GB from GitHub.
 - **Power supply with a reserve.** Peaks reach 52 W; a 90 W one was used here.
