@@ -6,7 +6,7 @@
 
 Start any Linux on the board from a USB stick or a microSD card and run:
 
-    curl -fsSL https://raw.githubusercontent.com/wf1nder/drakenfruit/main/install.sh | sudo bash
+    sudo bash -c "$(wget -qO- https://raw.githubusercontent.com/wf1nder/drakenfruit/main/install.sh)"
 
 You need an NVMe drive of 128 GB or more (**it will be erased**) and Internet access. It takes 6 minutes plus the download of 15 GB: for
 license reasons the kernel is compiled on your board. [Details and requirements](docs/install.md)

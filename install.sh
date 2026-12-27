@@ -1,6 +1,7 @@
 #!/bin/bash
 # Drakenfruit installer: macOS on the Radxa Dragon Q8B. Run as root in any Linux on the board (USB stick or microSD):
-#   curl -fsSL https://raw.githubusercontent.com/wf1nder/drakenfruit/main/install.sh | sudo bash
+#   sudo bash -c "$(wget -qO- https://raw.githubusercontent.com/wf1nder/drakenfruit/main/install.sh)"
+# Not through a pipe: sudo-rs of Ubuntu 26.04 then stops the process that waits for an answer.
 # It downloads macOS from Apple, builds the kernel on the board and writes everything to the NVMe drive you choose.
 #
 # Unattended: VERSION=1 DISK=/dev/nvme0n1 MODE=clean|update YES=1. Other settings: ASSETS=dir (release files from a directory),
@@ -32,7 +33,6 @@ packages() {   # packages NAME...: install with whatever this Linux has
 
 check_board() {
   bold "Checking the board"
-  [ "$(id -u)" = 0 ] || die "run as root (sudo)"
   [ "$(uname -m)" = aarch64 ] || die "run this on the Dragon Q8B itself, not on another computer"
   [[ $(cat /proc/device-tree/compatible /sys/class/dmi/id/product_name 2>/dev/null | tr '\0' ' ') =~ [Dd]ragon[-\ ][Qq]8[Bb] ]] ||
     die "this is not a Radxa Dragon Q8B; the kernel fits only this board"
@@ -242,7 +242,9 @@ cleanup() { set +e; sync; for m in "$ROOTFS/mnt/data" "$ROOTFS/mnt/system" "$MNT
 main() {
   echo "Drakenfruit: macOS on the Radxa Dragon Q8B"
   ROOT=$(cd "$(dirname "${BASH_SOURCE[0]:-/}")" 2>/dev/null && pwd || true)
-  if [ ! -f "$ROOT/tools/common.sh" ]; then   # started through curl | bash
+  [ "$(id -u)" = 0 ] || die "run as root (sudo)"
+  command -v curl >/dev/null || packages curl || die "curl is missing, install it"
+  if [ ! -f "$ROOT/tools/common.sh" ]; then   # started without a copy of the repository
     ROOT=$(mktemp -d -p /var/tmp); curl -fsSL "https://codeload.github.com/wf1nder/drakenfruit/tar.gz/${REF:-refs/heads/main}" | tar xz --strip-components=1 -C "$ROOT"
   fi
   . "$ROOT/tools/common.sh"; ROOTFS=
