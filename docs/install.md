@@ -43,6 +43,8 @@ not use your main one. Creating a new account from the board was refused.
 
 ## If something goes wrong
 
+- **Setup Assistant hangs on the Apple Account page**, with both buttons gray after a failed sign-in. Choose Restart in the Apple menu, then
+  skip the sign-in.
 - **Another system starts.** Press F12 and choose the NVMe drive, or F2 > Radxa Platform Configuration > Boot Device Order > Prioritize UEFI
   Boot Order = Enabled.
 - **macOS does not start.** Start Linux from the stick and run the installer again; *Update* keeps your files.

@@ -13,7 +13,7 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 
 > [!WARNING]
 > - Apple's license allows macOS only on Apple computers. Running it here is your own responsibility.
-> - macOS 27.3 (26C5035r) is a pre-release build. Do not keep your only copy of anything on it.
+> - This is a beta of macOS 27.3 (26C5035r), not the final 27.3 (26C62): UniXNU supports only this build so far. Do not keep your only copy of anything on it.
 > - Never update from System Settings. Updates are blocked; run the installer again instead.
 > - Do not sign in with your main Apple Account, [it may get blocked](docs/install.md#apple-account).
 
