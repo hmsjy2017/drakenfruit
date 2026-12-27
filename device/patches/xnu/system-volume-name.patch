@@ -1,0 +1,24 @@
+The root is the SystemOS volume, which Apple named after a seed update. Its content is verified, so the name changes here and not on disk.
+
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -1317,6 +1317,9 @@
+ 	}
+ 	if (alp->volattr & ATTR_VOL_NAME) {
+ 		vs.f_vol_name[MAXPATHLEN - 1] = '\0'; /* Ensure nul-termination */
++		if (strnstr(vs.f_vol_name, "SystemCryptex", MAXPATHLEN)) {
++			strlcpy(vs.f_vol_name, "Macintosh HD", MAXPATHLEN);
++		}
+ 		varsize += roundup(strlen(vs.f_vol_name) + 1, 4);
+ 	}
+ 	if (alp->volattr & ATTR_VOL_MOUNTEDDEVICE) {
+--- a/iokit/bsddev/IOKitBSDInit.cpp
++++ b/iokit/bsddev/IOKitBSDInit.cpp
+@@ -2069,6 +2069,7 @@
+ 		OSString *group_uuid = OSDynamicCast(OSString, uuid_obj);
+ 		if (group_uuid != NULL) {
+ 			native_set_apfs_volume_group_props(sys_vol, group_uuid, 1, "System", sys_mntfrom);
++			sys_vol->setProperty("FullName", "Macintosh HD");
+ 			native_set_apfs_volume_group_props(data_vol, group_uuid, 64, "Data", data_mntfrom);
+ 			if (base_vol != NULL && base_vol != sys_vol) {
+ 				native_set_apfs_volume_group_props(base_vol, group_uuid, 1, "System", sys_mntfrom);

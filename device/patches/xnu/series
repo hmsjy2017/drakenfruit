@@ -19,3 +19,5 @@ dram-normal.patch
 deny-by-name.patch
 kernel-stack.patch
 addon-opendirectory.patch
+app-volume-busy.patch
+system-volume-name.patch

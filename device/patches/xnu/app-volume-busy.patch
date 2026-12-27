@@ -1,0 +1,13 @@
+Safari lives on the App volume, and nothing else keeps that volume in use: without this it is gone after the first logout, which is the end
+of Setup Assistant.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9738,6 +9738,7 @@
+ 	native_owner_app_cryptex_stage = 4;
+ 	error = vnode_lookup("/Applications/Safari.app/Contents/Info.plist", 0, &probe, ctx);
+ 	if (!error) {
++		(void)vnode_ref(probe);   /* never released: at each logout macOS unmounts every volume that is not busy */
+ 		vnode_put(probe);
+ 		native_owner_app_cryptex_stage = 5;
+ 	}
