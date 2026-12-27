@@ -1,0 +1,15 @@
+make-gpu-addon.py --allow-no-shader-cache leaves out UniXNU's cache viewer altogether. Its registration job makes macOS show an
+"App Background Activity" notification after the first login.
+diff --git a/scripts/make-gpu-addon.py b/scripts/make-gpu-addon.py
+index d5b46cf..5114335 100644
+--- a/scripts/make-gpu-addon.py
++++ b/scripts/make-gpu-addon.py
+@@ -98,7 +98,7 @@ def main():
+         files.append((f'{prefix}/NativeAdrenoMetal.publish', 0o644, b'1\n'))
+     if prime_list:
+         files.append((f'{prefix}/NativeAdrenoMetal.primelist', 0o644, prime_list.read_bytes()))
+-    if prefix == 'GPUBundles':
++    if prefix == 'GPUBundles' and not allow_no_shader_cache:
+         application = PLUGIN / 'Shader Cache.app'
+         if not application.is_dir():
+             if not allow_no_shader_cache:

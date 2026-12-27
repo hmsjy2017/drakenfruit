@@ -1,0 +1,13 @@
+Do not log shared region unnesting: it is normal without TPRO.
+
+diff --git a/bsd/vm/vm_unix.c b/bsd/vm/vm_unix.c
+--- a/bsd/vm/vm_unix.c
++++ b/bsd/vm/vm_unix.c
+@@ -750,5 +750,6 @@
+  * 3+	- unthrottled logging of all unnesting events
+  */
+-int shared_region_unnest_logging = 1;
++/* Every process unnests the range dyld makes read-only: Apple hardware does it with TPRO, this CPU has none. */
++int shared_region_unnest_logging = 0;
+ 
+ SYSCTL_INT(_vm, OID_AUTO, shared_region_unnest_logging, CTLFLAG_RW | CTLFLAG_LOCKED,

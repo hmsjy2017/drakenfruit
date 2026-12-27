@@ -1,0 +1,175 @@
+Boot logo instead of messages: the driver draws Payloads/logo.bin as soon as it is loaded, messages go to the serial port and
+the green handoff square is not painted.
+
+diff --git a/DarwinBootPkg/Driver/BootVideo.h b/DarwinBootPkg/Driver/BootVideo.h
+index 2bbb634..0a19b64 100644
+--- a/DarwinBootPkg/Driver/BootVideo.h
++++ b/DarwinBootPkg/Driver/BootVideo.h
+@@ -32,7 +32,7 @@ DarwinBootVideoFromGop (CONST EFI_GRAPHICS_OUTPUT_PROTOCOL *Gop, UINT64 Video[6]
+   Video[2] = RowBytes;
+   Video[3] = Info->HorizontalResolution;
+   Video[4] = Info->VerticalResolution;
+-  Video[5] = 32;
++  Video[5] = 32 | (1 << 16);  // 2x progress bar, as the window server draws it
+   return EFI_SUCCESS;
+ }
+ 
+diff --git a/DarwinBootPkg/Driver/DarwinBoot.c b/DarwinBootPkg/Driver/DarwinBoot.c
+index 7cee41f..8fe7b7a 100644
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -14,6 +14,7 @@
+ #include <Protocol/Decompress.h>
+ #include <Protocol/LoadedImage.h>
+ #include <Protocol/GraphicsOutput.h>
++#include <Protocol/SerialIo.h>
+ #include <Protocol/SimpleFileSystem.h>
+ #include "BootArgs.h"
+ #include "BootVideo.h"
+@@ -59,6 +60,54 @@ typedef struct {
+ } LAYOUT;
+ 
+ STATIC EFI_HANDLE  mImage;
++
++// Messages go to the serial port: the screen shows the boot logo until the window server takes over.
++STATIC
++VOID
++LogWrite (CHAR8 *Line)
++{
++  STATIC EFI_SERIAL_IO_PROTOCOL  *Serial;
++  UINTN                          Size;
++
++  if ((Serial == NULL) && EFI_ERROR (gBS->LocateProtocol (&gEfiSerialIoProtocolGuid, NULL, (VOID **)&Serial))) {
++    Serial = NULL;
++    return;
++  }
++  Size = AsciiStrLen (Line);
++  Serial->Write (Serial, &Size, Line);
++}
++
++STATIC
++VOID
++EFIAPI
++LogPrint (CONST CHAR16 *Format, ...)
++{
++  CHAR8    Line[1280];
++  VA_LIST  Args;
++
++  VA_START (Args, Format);
++  AsciiVSPrintUnicodeFormat (Line, sizeof (Line), Format, Args);
++  VA_END (Args);
++  LogWrite (Line);
++}
++
++STATIC
++VOID
++EFIAPI
++LogDebug (UINTN Level, CONST CHAR8 *Format, ...)
++{
++  CHAR8    Line[1280];
++  VA_LIST  Args;
++
++  VA_START (Args, Format);
++  AsciiVSPrint (Line, sizeof (Line), Format, Args);
++  VA_END (Args);
++  LogWrite (Line);
++}
++
++#define Print(...)  LogPrint (__VA_ARGS__)
++#undef DEBUG
++#define DEBUG(Expression)  LogDebug Expression
+ UINT64 EFIAPI DarwinCurrentEl (VOID);
+ VOID EFIAPI DarwinEnter (UINT64 Args, UINT64 Entry, UINT64 Memory, UINT64 Size, UINT64 VideoBase, UINT64 VideoBytes);
+ VOID EFIAPI DarwinFlush (UINT64 Memory, UINT64 Size);
+@@ -1405,7 +1454,7 @@ Boot (
+             TGran16, (TGran16 != 0) ? "supported" : "NOT supported"));
+   }
+   DEBUG ((DEBUG_ERROR, "ID_AA64PFR0_EL1  0x%lx\n", READ_SYSREG (id_aa64pfr0_el1)));
+-  DEBUG ((DEBUG_ERROR, "\nExiting boot services. A green square in the bottom-right\ncorner marks the loader handoff before the kernel branch.\n"));
++  DEBUG ((DEBUG_ERROR, "\nExiting boot services.\n"));
+   for (Attempt = 0; Attempt < 3; Attempt++) {
+     MapSize = Capacity;
+     Status = gBS->GetMemoryMap (&MapSize, Map, &Key, &Stride, &Version);
+@@ -1452,7 +1501,7 @@ Boot (
+     Status = gBS->ExitBootServices (mImage, Key);
+     if (!EFI_ERROR (Status)) {
+       if (Excluded == NULL) {
+-        DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, WindowSize, Video[0], Video[2] * Video[4]);
++        DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, WindowSize, 0, 0);
+         CpuDeadLoop ();
+       }
+       // The usable memory behind the head leaves the data cache as the head does in DarwinEnter. An excluded
+@@ -1463,7 +1512,7 @@ Boot (
+         Cursor = DarwinRangeBase (Excluded, Index) + DarwinRangeSize (Excluded, Index);
+       }
+       if (Address + WindowSize > Cursor) { DarwinFlush (Cursor, Address + WindowSize - Cursor); }
+-      DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, HeadSize, Video[0], Video[2] * Video[4]);
++      DarwinEnter (ArgsAddress, Address + Kernel.Entry - Kernel.Base, Address, HeadSize, 0, 0);
+       CpuDeadLoop ();
+     }
+     if (Status != EFI_INVALID_PARAMETER) {
+@@ -1484,10 +1533,43 @@ Fail:
+   if (TreePath != NULL) { FreePool (TreePath); }
+   if (Map != NULL) { FreePool (Map); }
+   if (Address != 0) { gBS->FreePages (Address, EFI_SIZE_TO_PAGES (Allocated)); }
+-  Print (L"DARWINBOOT: boot refused: %r; firmware retained\n", Status);
++  (Print) (L"DARWINBOOT: boot refused: %r; firmware retained\n", Status);
+   return Status;
+ }
+ 
++// Payloads/logo.bin: width, height (UINT32) and BGRX pixels, on a black screen exactly where the window server draws its own.
++STATIC
++VOID
++DrawLogo (EFI_HANDLE Volume)
++{
++  EFI_GRAPHICS_OUTPUT_PROTOCOL     *Gop;
++  EFI_SIMPLE_FILE_SYSTEM_PROTOCOL  *FileSystem;
++  EFI_FILE_PROTOCOL                *Root;
++  EFI_GRAPHICS_OUTPUT_BLT_PIXEL    Black;
++  UINT32                           *Logo;
++  UINTN                            Size;
++  UINTN                            Width;
++  UINTN                            Height;
++
++  if (EFI_ERROR (gBS->HandleProtocol (gST->ConsoleOutHandle, &gEfiGraphicsOutputProtocolGuid, (VOID **)&Gop)) &&
++      EFI_ERROR (gBS->LocateProtocol (&gEfiGraphicsOutputProtocolGuid, NULL, (VOID **)&Gop))) { return; }
++  if (EFI_ERROR (gBS->HandleProtocol (Volume, &gEfiSimpleFileSystemProtocolGuid, (VOID **)&FileSystem)) ||
++      EFI_ERROR (FileSystem->OpenVolume (FileSystem, &Root))) { return; }
++  if (!EFI_ERROR (ReadFile (Root, L"\\EFI\\UniXNU\\Payloads\\logo.bin", SIZE_4MB, (VOID **)&Logo, &Size))) {
++    Width  = Gop->Mode->Info->HorizontalResolution;
++    Height = Gop->Mode->Info->VerticalResolution;
++    if ((Size >= 8) && (Logo[0] + 6 <= Width) && (Logo[1] <= Height) && (Size == 8 + (UINT64)Logo[0] * Logo[1] * 4)) {
++      gST->ConOut->EnableCursor (gST->ConOut, FALSE);
++      ZeroMem (&Black, sizeof (Black));
++      Gop->Blt (Gop, &Black, EfiBltVideoFill, 0, 0, 0, 0, Width, Height, 0);
++      Gop->Blt (Gop, (EFI_GRAPHICS_OUTPUT_BLT_PIXEL *)(Logo + 2), EfiBltBufferToVideo, 0, 0,
++                (Width - Logo[0]) / 2 - 3, (Height - Logo[1]) / 2, Logo[0], Logo[1], 0);
++    }
++    FreePool (Logo);
++  }
++  Root->Close (Root);
++}
++
+ STATIC UNIXNU_LOADER_PROTOCOL mLoader = { UNIXNU_LOADER_REVISION, Boot };
+ 
+ STATIC
+@@ -1512,6 +1594,7 @@ DarwinBootEntry (EFI_HANDLE ImageHandle, EFI_SYSTEM_TABLE *SystemTable)
+   Status = gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Loaded);
+   if (EFI_ERROR (Status)) { return Status; }
+   mImage = ImageHandle;
++  DrawLogo (Loaded->DeviceHandle);
+   Status = gBS->InstallMultipleProtocolInterfaces (&ImageHandle, &gUniXNULoaderProtocolGuid, &mLoader, NULL);
+   if (!EFI_ERROR (Status)) {
+     Loaded->Unload = Unload;
+diff --git a/DarwinBootPkg/Driver/DarwinBoot.inf b/DarwinBootPkg/Driver/DarwinBoot.inf
+index 4d403b8..316fe23 100644
+--- a/DarwinBootPkg/Driver/DarwinBoot.inf
++++ b/DarwinBootPkg/Driver/DarwinBoot.inf
+@@ -36,6 +36,7 @@
+   gEfiSimpleFileSystemProtocolGuid ## CONSUMES
+   gEfiLoadedImageProtocolGuid ## CONSUMES
+   gEfiGraphicsOutputProtocolGuid ## CONSUMES
++  gEfiSerialIoProtocolGuid ## SOMETIMES_CONSUMES
+   gEfiBlockIoProtocolGuid ## SOMETIMES_CONSUMES
+   gEfiDecompressProtocolGuid ## SOMETIMES_CONSUMES
+ 

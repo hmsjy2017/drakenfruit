@@ -1,0 +1,15 @@
+A secondary core reads the CPU table, the CPU numbers and cpu_ttep with its MMU off: write them back to memory first.
+
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -935,2 +935,8 @@
+-		flush_dcache((vm_offset_t)&CpuDataEntries[cpu], sizeof(cpu_data_entry_t), FALSE);
++		flush_dcache((vm_offset_t)CpuDataEntries, sizeof(CpuDataEntries), FALSE);
++		for (int i = 0; i < MAX_CPUS; i++) {
++			if (CpuDataEntries[i].cpu_data_vaddr != NULL) {
++				flush_dcache((vm_offset_t)&((cpu_data_t *)CpuDataEntries[i].cpu_data_vaddr)->cpu_phys_id, sizeof(uint32_t), FALSE);
++			}
++		}
++		flush_dcache((vm_offset_t)&cpu_ttep, sizeof(cpu_ttep), FALSE);
+ 		flush_dcache((vm_offset_t)cpu_data_ptr, sizeof(cpu_data_t), FALSE);

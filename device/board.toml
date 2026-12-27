@@ -1,0 +1,123 @@
+schema_version = 2
+
+[board]
+name = "dragon-q8b"
+soc = "SC8280XP"
+soc_source = "sm8550"
+os_profile = "macos-27.3-26C5035r"
+description = "Radxa Dragon Q8B (SC8280XP, Adreno 690), macOS 27.3 through the stock UEFI"
+kit = "dragon-q8b"
+example = false
+
+[arch]
+page_size = 16384
+
+[components]
+include = ["ArmDTPlatform", "ArmCpu", "GopFramebuffer", "SoftwareAES", "AppleKeyStoreState", "Adreno740", "XnuPrelink", "DarwinBoot"]
+
+[kernel]
+defconfig = "dragon_q8b_macos_defconfig"
+config_fragments = ["arch:configs/common.config", "os:configs/macos.config"]
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu-12377/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "build-libpthread-kernel.py",
+  "device:scripts/build-dragon-storage.py",
+  "device:scripts/build-dragon-devices.py",
+  "device:scripts/build-dragon-gpu.py",
+]
+
+[kernel.embedded_components]
+GopFramebuffer = "device:scripts/build-dragon-devices.py"
+SoftwareAES = "device:scripts/build-dragon-devices.py"
+AppleKeyStoreState = "device:scripts/build-dragon-devices.py"
+Adreno740 = "device:scripts/build-dragon-gpu.py"
+
+[device_tree]
+source = "device:dts/dragon-q8b.dts"
+include_dirs = ["device:dts"]
+
+# Model: Mac mini (M5 Pro), the same chip and mac17j kernel as in the UniXNU profile, but a desktop. Values from DeviceTree.j873sap.
+[adt.root.string]
+"model" = "Mac17,16"
+"target-type" = "J873s"
+"target-sub-type" = "J873sAP"
+"compatible" = "J873sAP"
+
+[adt.chosen.u32]
+"board-id" = 2
+# SC8280XP has no Apple CTRR, XNU expects an explicit flag.
+kernel-ctrr-to-be-enabled = 0
+
+[adt.product.string]
+"product-name" = "Mac mini (M5 Pro)"
+"product-description" = "Mac mini (M5 Pro)"
+"fdr-product-type" = "Mac17,16"
+"sub-product-type" = "Mac17,16"
+"unique-model" = "J873sAP"
+"compatible-device-fallback" = "Macmini9,1"
+"product-soc-name" = "Snapdragon 8cx Gen 3"
+# Standard gamut: otherwise WindowServer picks a 10-bit two-plane format, and the display takes 8-bit BGRA.
+"artwork-display-gamut" = "sRGB"
+
+[adt.product.u32]
+"artwork-device-subtype" = 0
+"oled-display" = 0
+"has-round-cornered-mac-display" = 0
+"partially-occluded-display" = 0
+"supports-burnin-mitigation" = 0
+
+[adt.defaults.u32]
+# The kernel gets the limit only from here, otherwise 1024: memory window / 64 KiB + 1024.
+"kern.maxvnodes" = 193536
+sleep-disabled = 1
+vmm-present = 1
+
+[payload]
+volume = "Q8BMACOS"
+size_mib = 200
+loader = "payload"
+title = "macOS 27.3 (Dragon Q8B)"
+data_on_disk = true
+# No boot menu and no text: straight to the logo (device/patches/efi/boot-logo.patch)
+boot_menu = false
+timeout = 0
+# softwareupdated: a system update would break the installation (patches/xnu/deny-by-name.patch)
+kernel_args = ["wifi-hw-csum=0", "awdl=1", "deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,softwareupdated", "geni-uart=0x884000", "dload-reg=0x1fd3000", "timebase-hz=24000000", "smp=1", "fast-cpus=0xf0", "armcpu-self-ipi=1",
+  # In-kernel key store: there are no device passcodes, the wrapping key is random, lives on Data and is created on first start
+  "aks=1", "aks-sls=3", "aks-keybag=1", "aks-data-identity=2", "offline-key-events=1",
+  # vmm-present is needed by AMFI, but these services refuse to work in a "virtual machine", and this is real hardware.
+  "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget",
+  # Display: the CPU copies WindowServer frames into the framebuffer of UEFI
+  "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=1", "offline-legacy-phase=4", "offline-legacy-pm=1",
+  "offline-legacy-transfer=1", "offline-legacy-validate=1", "offline-legacy-cpu-present=1", "fb-bgra=1", "vsync=60",
+  # The window, physmap, zones and compressor share 48 GiB of kernel addresses: do not widen the window to 16 GiB, compressor pool is 6 GiB
+  "window-auto=0", "vm_compression_limit=0x60000",
+  # Metal-plug-in: files from the boot image are put on the Data volume and show up in /System/Library/Extensions
+  "gpu-addon=1", "gpu-bundle-system=1",
+  # Debug kernel checks (page lists, interrupt and preemption accounting, traces) and DTrace probes in every process
+  "validation_disables=0x31fec", "dtrace_dof_mode=0",
+  # Safari services live in the App cryptex: their launch constraint category is not platform
+  "no-lc=1"]
+# QuartzCore IOMFBDisplay::framebuffer_pixel_format: 8-bit BGRA instead of 'RGhA', which is chosen with vmm-present.
+text_fixups = ["dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5"]
+
+[payload.adt]
+chip_id = "6050"
+unique_chip_id = "required"
+# Kernel window: contiguous RAM 0x100000000-0x3ffffffff. The bank below 4 GiB is fragmented by firmware.
+owned_memory_size = "0x2f0000000"
+owned_memory_floor = "0x100000000"
+owned_memory_excluded_ranges = 64
+# Free pieces below 4 GiB, ~1.7 GiB, are attached page by page after the kernel starts.
+owned_memory_outside_ranges = 64
+owned_memory_outside_reserved = ["0x80000000:0x860000"]   # hypervisor memory, UEFI reports it as free
+
+[package]
+unixnu = "../UniXNU"
+
+[package.defconfig]
+"macos-27.3-26C5035r" = "dragon_q8b_macos_defconfig"

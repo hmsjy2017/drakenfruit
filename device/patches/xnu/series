@@ -1,0 +1,21 @@
+# Board patches in the order they are applied.
+geni-uart-console.patch
+no-dump-mode.patch
+optional-hooks.patch
+insn-emulation.patch
+storage-start.patch
+lockdown-sysctl.patch
+crash-log.patch
+quiet-unnest.patch
+cpu-start-clean.patch
+workloop-active-sources.patch
+console-handoff.patch
+member-function-compare.patch
+block-descriptor-ptrauth.patch
+uncached-flush.patch
+fast-cores.patch
+upper-memory.patch
+dram-normal.patch
+deny-by-name.patch
+kernel-stack.patch
+addon-opendirectory.patch

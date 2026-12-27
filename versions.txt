@@ -1,0 +1,2 @@
+# UniXNU profile         name shown by the installer
+macos-27.3-26C5035r      macOS 27.3 (26C5035r)

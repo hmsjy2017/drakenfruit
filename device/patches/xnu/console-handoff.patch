@@ -1,0 +1,15 @@
+Keep the console selector writable: the display driver moves the console from the screen to the UART at the first composited frame,
+long after the kernel has locked its read-only-late data.
+
+diff --git a/osfmk/console/serial_console.c b/osfmk/console/serial_console.c
+--- a/osfmk/console/serial_console.c
++++ b/osfmk/console/serial_console.c
+@@ -132,8 +132,4 @@
+ SECURITY_READ_ONLY_EARLY(uint32_t) nconsops = (sizeof cons_ops / sizeof cons_ops[0]);
+ 
+-#if __x86_64__
+ uint32_t cons_ops_index = VC_CONS_OPS;
+-#else
+-SECURITY_READ_ONLY_LATE(uint32_t) cons_ops_index = VC_CONS_OPS;
+-#endif
+ 

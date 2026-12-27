@@ -1,0 +1,240 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index b0e4293..40ba1a0 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -2280,6 +2280,80 @@ - (NBSampler *)withLodMin:(float)lodMin max:(float)lodMax {
+  }
+ }
+ @end
++@implementation NBTexture (ResourceID)
++- (MTLResourceID)gpuResourceID {return (MTLResourceID){nmb_texture_resource_id(self.handle)};}
++@end
++@implementation NBSampler (ResourceID)
++- (MTLResourceID)gpuResourceID {return (MTLResourceID){nmb_sampler_resource_id(self.handle)};}
++@end
++// MTLArgumentEncoder: writes addresses and resource IDs into a buffer at the offsets the function reads them from. ImageIO uses it for
++// every HDR picture. The caller declares the resources with useResource:, as with Metal's own encoder.
++@interface NBArgumentEncoder : NBObject <MTLArgumentEncoder>
++@property(nonatomic) NmbArgumentLayout *layout;
++@property(nonatomic,strong) id<MTLBuffer> target;
++@property(nonatomic) NSUInteger targetOffset;
+++ (instancetype)encoderWithLayout:(NmbArgumentLayout *)layout;
++@end
++@implementation NBArgumentEncoder
+++ (instancetype)encoderWithLayout:(NmbArgumentLayout *)layout {
++ if(!layout){NBLOG(@"native-metal: argument encoder refused: %@",lastError());return nil;}
++ NBArgumentEncoder *e=[self new];e.layout=layout;return e;
++}
++@dynamic device;   // NBObject answers it
++- (void)dealloc {nmb_argument_layout_release(_layout);}
++- (NSUInteger)encodedLength {return nmb_argument_layout_size(_layout,false);}
++- (NSUInteger)alignment {return nmb_argument_layout_size(_layout,true);}
++- (void)setArgumentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset {self.target=buffer;self.targetOffset=offset;}
++- (void)setArgumentBuffer:(id<MTLBuffer>)buffer startOffset:(NSUInteger)start arrayElement:(NSUInteger)element {
++ [self setArgumentBuffer:buffer offset:start+element*self.encodedLength];
++}
++- (uint8_t *)placeOf:(NSUInteger)index constant:(bool)constant {
++ const int64_t offset=nmb_argument_layout_offset(_layout,(uint32_t)index,constant);
++ uint8_t *bytes=(uint8_t *)_target.contents;
++ if(offset<0 || !bytes || _targetOffset+self.encodedLength>_target.length) {
++  NBLOG(@"native-metal: argument %lu not encoded: %@",(unsigned long)index,offset<0?lastError():@"no room in the argument buffer");return nullptr;
++ }
++ return bytes+_targetOffset+offset;
++}
++- (void)setHandle:(uint64_t)value atIndex:(NSUInteger)index {if(uint8_t *at=[self placeOf:index constant:false])memcpy(at,&value,sizeof value);}
++- (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
++ [self setHandle:buffer?buffer.gpuAddress+offset:0 atIndex:index];
++}
++- (void)setBuffers:(const id<MTLBuffer> __unsafe_unretained [])buffers offsets:(const NSUInteger [])offsets withRange:(NSRange)range {
++ for(NSUInteger i=0;i<range.length;i++)[self setBuffer:buffers[i] offset:offsets[i] atIndex:range.location+i];
++}
++- (void)setTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index {[self setHandle:texture?texture.gpuResourceID._impl:0 atIndex:index];}
++- (void)setTextures:(const id<MTLTexture> __unsafe_unretained [])textures withRange:(NSRange)range {
++ for(NSUInteger i=0;i<range.length;i++)[self setTexture:textures[i] atIndex:range.location+i];
++}
++- (void)setSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index {[self setHandle:sampler?sampler.gpuResourceID._impl:0 atIndex:index];}
++- (void)setSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])samplers withRange:(NSRange)range {
++ for(NSUInteger i=0;i<range.length;i++)[self setSamplerState:samplers[i] atIndex:range.location+i];
++}
++- (void *)constantDataAtIndex:(NSUInteger)index {return [self placeOf:index constant:true];}
++- (id<MTLArgumentEncoder>)newArgumentEncoderForBufferAtIndex:(NSUInteger)index {
++ return [NBArgumentEncoder encoderWithLayout:nmb_argument_layout_nested(_layout,(uint32_t)index)];
++}
++// Pipelines, indirect command buffers, function tables and acceleration structures in argument buffers are not implemented.
++- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)p atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
++- (void)setRenderPipelineStates:(const id<MTLRenderPipelineState> __unsafe_unretained [])p withRange:(NSRange)range {}
++- (void)setComputePipelineState:(id<MTLComputePipelineState>)p atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
++- (void)setComputePipelineStates:(const id<MTLComputePipelineState> __unsafe_unretained [])p withRange:(NSRange)range {}
++- (void)setIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)b atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
++- (void)setIndirectCommandBuffers:(const id<MTLIndirectCommandBuffer> __unsafe_unretained [])b withRange:(NSRange)range {}
++- (void)setAccelerationStructure:(id<MTLAccelerationStructure>)a atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
++- (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)t atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
++- (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained [])t withRange:(NSRange)range {}
++- (void)setIntersectionFunctionTable:(id<MTLIntersectionFunctionTable>)t atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
++- (void)setIntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __unsafe_unretained [])t withRange:(NSRange)range {}
++- (void)setDepthStencilState:(id<MTLDepthStencilState>)d atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
++- (void)setDepthStencilStates:(const id<MTLDepthStencilState> __unsafe_unretained [])d withRange:(NSRange)range {}
++@end
++@implementation NBFunction (ArgumentEncoder)
++- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)index {
++ return [NBArgumentEncoder encoderWithLayout:nmb_function_argument_layout(self.handle,(uint32_t)index)];
++}
++@end
+ @interface NBDepthStencil : NBObject
+ @property(nonatomic) NmbDepthStencil *handle;
+ @property(nonatomic,copy) NSString *dumpInfo;   // NATIVE_METAL_DUMP_CB: its depth test and write
+@@ -6724,6 +6797,11 @@ - (NSUInteger)requiredLinearTextureBytesPerRowForDescriptor:(MTLTextureDescripto
+  if(!row)NBLOG(@"native-metal: requiredLinearTextureBytesPerRow: %@",lastError());
+  return row;
+ }
++- (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)arguments {
++ std::vector<uint64_t> words;
++ for(MTLArgumentDescriptor *a in arguments)words.insert(words.end(),{(uint64_t)a.dataType,a.index,a.arrayLength,a.constantBlockAlignment});
++ return [NBArgumentEncoder encoderWithLayout:nmb_argument_layout_new(words.data(),arguments.count)];
++}
+ - (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)d {
+  NmbSamplerDescriptor s={(uint64_t)d.minFilter,(uint64_t)d.magFilter,(uint64_t)d.mipFilter,(uint64_t)d.sAddressMode,(uint64_t)d.tAddressMode,(uint64_t)d.rAddressMode,
+      (uint64_t)d.borderColor,(uint64_t)d.normalizedCoordinates,d.maxAnisotropy,(uint64_t)d.compareFunction,(uint64_t)d.lodAverage,d.lodMinClamp,d.lodMaxClamp};
+diff --git a/bridge/NativeMetalLibrary.rs b/bridge/NativeMetalLibrary.rs
+index 6c2533d..855b5b8 100644
+--- a/bridge/NativeMetalLibrary.rs
++++ b/bridge/NativeMetalLibrary.rs
+@@ -76,6 +76,14 @@ impl Function {
+             .map_err(Clone::clone)
+     }
+ 
++    /// What an argument encoder for buffer index `index` writes where.
++    pub fn argument_buffer_layout(&self, index: u32) -> Result<metal2vulkan::bind::ArgumentBufferLayout, String> {
++        self.descriptor
++            .function
++            .argument_buffer_layout(index, &self.descriptor.constants, &Budget::standard())
++            .map_err(|error| format!("argument buffer layout: {error:?}"))
++    }
++
+     pub fn function_descriptor(&self) -> FunctionDescriptor {
+         self.descriptor.clone()
+     }
+diff --git a/bridge/NativeMetalObjects.h b/bridge/NativeMetalObjects.h
+index 7e574d3..2f0be5f 100644
+--- a/bridge/NativeMetalObjects.h
++++ b/bridge/NativeMetalObjects.h
+@@ -269,6 +269,16 @@ NmbFunction *nmb_function_new_required_constants(NmbLibrary *, const char *name,
+ /* nmb_function_new_specialized, with every declared constant the caller left out set to zero (false for a bool). */
+ NmbFunction *nmb_function_new_specialized_zero_rest(NmbLibrary *, const char *name, const struct NmbConstant *constants, uint32_t count);
+ void nmb_function_release(NmbFunction *);
++/* Argument encoders: where each argument of an argument buffer goes, and the 8-byte handles of textures and samplers. */
++typedef struct NmbArgumentLayout NmbArgumentLayout;
++NmbArgumentLayout *nmb_function_argument_layout(const NmbFunction *, uint32_t index);
++NmbArgumentLayout *nmb_argument_layout_new(const uint64_t *words, size_t count);
++NmbArgumentLayout *nmb_argument_layout_nested(const NmbArgumentLayout *, uint32_t index);
++void nmb_argument_layout_release(NmbArgumentLayout *);
++uint64_t nmb_argument_layout_size(const NmbArgumentLayout *, bool alignment);
++int64_t nmb_argument_layout_offset(const NmbArgumentLayout *, uint32_t index, bool constant);
++uint64_t nmb_texture_resource_id(const NmbTexture *);
++uint64_t nmb_sampler_resource_id(const NmbSampler *);
+ bool nmb_function_set_specialized_name(NmbFunction *, const char *);
+ /* Metal's MTLFunctionType (1 vertex, 2 fragment, 3 kernel, ...). */
+ uint64_t nmb_function_type(const NmbFunction *);
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+index c1090f9..de6db2f 100644
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -1774,6 +1774,98 @@ pub extern "C" fn nmb_function_patch_control_point_count(function: *const NmbFun
+     guard(-1, || Ok(get(function)?.0.patch_control_point_count().map_err(e("patch control point count"))?.map_or(-1, i64::from)))
+ }
+ 
++// ---- argument encoders ----
++
++pub struct NmbArgumentLayout(Arc<metal2vulkan::bind::ArgumentBufferLayout>);
++
++/// The layout of the argument buffer `function` takes at `index`; null where it takes none.
++#[unsafe(no_mangle)]
++pub extern "C" fn nmb_function_argument_layout(function: *const NmbFunction, index: u32) -> *mut NmbArgumentLayout {
++    guard(std::ptr::null_mut(), || Ok(boxed(NmbArgumentLayout(Arc::new(get(function)?.0.argument_buffer_layout(index)?)))))
++}
++
++/// `MTLArgumentDescriptor`s: four words each, data type, index, array length and constant block alignment.
++///
++/// # Safety
++/// `words` holds `4 * count` words.
++#[unsafe(no_mangle)]
++pub unsafe extern "C" fn nmb_argument_layout_new(words: *const u64, count: usize) -> *mut NmbArgumentLayout {
++    guard(std::ptr::null_mut(), || {
++        if words.is_null() || count == 0 || count > 1 << 16 { return Err("argument descriptors".into()); }
++        // SAFETY: the caller's contract.
++        let words = unsafe { std::slice::from_raw_parts(words, 4 * count) };
++        let descriptors = words.chunks_exact(4).map(|w| {
++            let mut d = metal2vulkan::bind::ArgumentDescriptor::new(raw(w[0], "argument data type")?, w[1] as u32);
++            d.array_length = w[2] as u32;
++            d.constant_block_alignment = w[3] as u32;
++            Ok(d)
++        }).collect::<Result<Vec<_>, String>>()?;
++        let layout = metal2vulkan::bind::ArgumentBufferLayout::from_descriptors(&descriptors)
++            .map_err(|error| format!("argument descriptors: {error:?}"))?;
++        Ok(boxed(NmbArgumentLayout(Arc::new(layout))))
++    })
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn nmb_argument_layout_release(layout: *mut NmbArgumentLayout) {
++    release(layout)
++}
++
++/// `encodedLength` and `alignment`.
++#[unsafe(no_mangle)]
++pub extern "C" fn nmb_argument_layout_size(layout: *const NmbArgumentLayout, alignment: bool) -> u64 {
++    guard(0, || { let l = &get(layout)?.0; Ok(if alignment { l.alignment } else { l.encoded_length }) })
++}
++
++type ArgumentPlace = (metal2vulkan::bind::ArgumentType, u64, Option<Arc<metal2vulkan::bind::ArgumentBufferLayout>>);
++fn argument_place(layout: &metal2vulkan::bind::ArgumentBufferLayout, index: u32, base: u64) -> Option<ArgumentPlace> {
++    layout.members.iter().rev().find_map(|m| {
++        let rel = index.checked_sub(m.id)?;
++        let per = m.ids_per_element.max(1);
++        let element = rel / per;
++        if element >= m.count { return None; }
++        let offset = base.checked_add(m.offset)?.checked_add(m.stride.checked_mul(u64::from(element))?)?;
++        match m.ty {
++            metal2vulkan::bind::ArgumentType::Struct => argument_place(m.layout.as_ref()?, rel % per, offset),
++            ty => Some((ty, offset, m.layout.clone())),
++        }
++    })
++}
++
++/// The byte offset of argument `index`, -1 for none. `constant` says which kind the caller writes: plain bytes or an 8-byte handle.
++#[unsafe(no_mangle)]
++pub extern "C" fn nmb_argument_layout_offset(layout: *const NmbArgumentLayout, index: u32, constant: bool) -> i64 {
++    guard(-1, || {
++        let (ty, offset, _) = argument_place(&get(layout)?.0, index, 0).ok_or("no argument with this index")?;
++        if (ty == metal2vulkan::bind::ArgumentType::Constant) != constant { return Err("argument of another kind".into()); }
++        i64::try_from(offset).map_err(|_| "argument offset".into())
++    })
++}
++
++/// The layout of the argument buffer that argument `index` points to; null for a plain buffer.
++#[unsafe(no_mangle)]
++pub extern "C" fn nmb_argument_layout_nested(layout: *const NmbArgumentLayout, index: u32) -> *mut NmbArgumentLayout {
++    guard(std::ptr::null_mut(), || {
++        let (_, _, nested) = argument_place(&get(layout)?.0, index, 0).ok_or("no argument with this index")?;
++        Ok(boxed(NmbArgumentLayout(nested.ok_or("not an argument buffer")?)))
++    })
++}
++
++/// `gpuResourceID`. Like a buffer's address it stays valid for the texture's life.
++#[unsafe(no_mangle)]
++pub extern "C" fn nmb_texture_resource_id(texture: *const NmbTexture) -> u64 {
++    guard(0, || {
++        let texture = &get(texture)?.0;
++        texture.pin();
++        Ok(texture.live()?.gpu_resource_id().to_bits())
++    })
++}
++
++#[unsafe(no_mangle)]
++pub extern "C" fn nmb_sampler_resource_id(sampler: *const NmbSampler) -> u64 {
++    guard(0, || Ok(get(sampler)?.0.gpu_resource_id().to_bits()))
++}
++
+ // ---- pipelines and states ----
+ 
+ pub struct NmbComputePipeline(ComputePipelineState);

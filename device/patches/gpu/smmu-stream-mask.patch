@@ -1,0 +1,12 @@
+diff -ru a/kits/ArmSmmu4K/ArmSmmu4KStreams.c b/kits/ArmSmmu4K/ArmSmmu4KStreams.c
+--- a/kits/ArmSmmu4K/ArmSmmu4KStreams.c
++++ b/kits/ArmSmmu4K/ArmSmmu4KStreams.c
+@@ -6,7 +6,7 @@
+ static int wr(const ArmSmmu4KIo *io,size_t at,uint32_t v,ArmSmmu4KStreamResult *r)
+ {++r->writes;return io->write32(io->cookie,at,v);}
+ static unsigned exids(uint32_t id){return (id>>8)&1;}
+-static uint32_t valid_smr(uint32_t id){return exids(id)?0:UINT32_C(1)<<31;}
++static uint32_t valid_smr(uint32_t id){return UINT32_C(0xc00)<<16|(exids(id)?0:UINT32_C(1)<<31);}   /* SC8280XP: the GPU streams ignore SID bits 10 and 11 */
+ static uint32_t valid_s2cr(uint32_t id){return exids(id)?1u<<10:0;}
+ static int valid(uint32_t id,uint32_t smr,uint32_t s2cr)
+ {return exids(id)?!!(s2cr&(1u<<10)):!!(smr&(UINT32_C(1)<<31));}

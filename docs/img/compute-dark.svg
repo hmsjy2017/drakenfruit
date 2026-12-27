@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 328" width="800" height="328" role="img" aria-label="CPU and memory, longer is better" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14">
+<text x="0" y="20" font-size="16" font-weight="600" fill="#efefef">CPU and memory, longer is better</text>
+<rect x="270" y="31" width="10" height="10" rx="2" fill="#338ced"/><text x="286" y="40" font-size="13" fill="#9c9c9c">macOS</text>
+<rect x="346" y="31" width="10" height="10" rx="2" fill="#e76624"/><text x="362" y="40" font-size="13" fill="#9c9c9c">Linux</text>
+<text x="256" y="75" text-anchor="end" fill="#efefef">7-Zip, 1 thread</text>
+<path d="M270 58h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#338ced"/>
+<text x="678.0" y="68" font-size="12" fill="#9c9c9c">6 431 MIPS</text>
+<path d="M270 71h393.2q4 0 4 4v3q0 4 -4 4h-393.2z" fill="#e76624"/>
+<text x="675.2" y="81" font-size="12" fill="#9c9c9c">6 386 MIPS</text>
+<path d="M269.5 55v30" stroke="#474747"/>
+<text x="256" y="119" text-anchor="end" fill="#efefef">7-Zip, 8 threads</text>
+<path d="M270 102h379.7q4 0 4 4v3q0 4 -4 4h-379.7z" fill="#338ced"/>
+<text x="661.7" y="112" font-size="12" fill="#9c9c9c">46 210 MIPS</text>
+<path d="M270 115h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#e76624"/>
+<text x="678.0" y="125" font-size="12" fill="#9c9c9c">48 174 MIPS</text>
+<path d="M269.5 99v30" stroke="#474747"/>
+<text x="256" y="163" text-anchor="end" fill="#efefef">CoreMark, 1 thread</text>
+<path d="M270 146h394.7q4 0 4 4v3q0 4 -4 4h-394.7z" fill="#338ced"/>
+<text x="676.7" y="156" font-size="12" fill="#9c9c9c">28 355</text>
+<path d="M270 159h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#e76624"/>
+<text x="678.0" y="169" font-size="12" fill="#9c9c9c">28 447</text>
+<path d="M269.5 143v30" stroke="#474747"/>
+<text x="256" y="207" text-anchor="end" fill="#efefef">CoreMark, 8 threads</text>
+<path d="M270 190h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#338ced"/>
+<text x="678.0" y="200" font-size="12" fill="#9c9c9c">196 415</text>
+<path d="M270 203h368.3q4 0 4 4v3q0 4 -4 4h-368.3z" fill="#e76624"/>
+<text x="650.3" y="213" font-size="12" fill="#9c9c9c">182 815</text>
+<path d="M269.5 187v30" stroke="#474747"/>
+<text x="256" y="251" text-anchor="end" fill="#efefef">Memory, STREAM Copy</text>
+<path d="M270 234h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#338ced"/>
+<text x="678.0" y="244" font-size="12" fill="#9c9c9c">36.8 GB/s</text>
+<path d="M270 247h378.6q4 0 4 4v3q0 4 -4 4h-378.6z" fill="#e76624"/>
+<text x="660.6" y="257" font-size="12" fill="#9c9c9c">35.2 GB/s</text>
+<path d="M269.5 231v30" stroke="#474747"/>
+<text x="256" y="295" text-anchor="end" fill="#efefef">Memory, STREAM Triad</text>
+<path d="M270 278h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#338ced"/>
+<text x="678.0" y="288" font-size="12" fill="#9c9c9c">35.8 GB/s</text>
+<path d="M270 291h383.7q4 0 4 4v3q0 4 -4 4h-383.7z" fill="#e76624"/>
+<text x="665.7" y="301" font-size="12" fill="#9c9c9c">34.7 GB/s</text>
+<path d="M269.5 275v30" stroke="#474747"/>
+</svg>

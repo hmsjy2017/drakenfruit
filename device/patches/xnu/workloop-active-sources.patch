@@ -1,0 +1,18 @@
+Treat every event source except the command gate as active on arm64e.
+
+Without __builtin_load_member_function_pointer (upstream clang) OSMemberFunctionCast yields the same virtual-call thunk for both objects, so
+the checkForWork comparison marks every source passive. The power management queues then never run: no driver leaves power state 0 and
+IOMobileFramebuffer drops each frame. The base checkForWork returns false, so an active source that does not override it is harmless.
+
+diff --git a/iokit/Kernel/IOWorkLoop.cpp b/iokit/Kernel/IOWorkLoop.cpp
+--- a/iokit/Kernel/IOWorkLoop.cpp
++++ b/iokit/Kernel/IOWorkLoop.cpp
+@@ -709,6 +709,5 @@
+ #if __has_feature(ptrauth_member_function_pointer_type_discrimination)
+-	} else if (OSDynamicCast(IOInterruptEventSource, inEventSource) ||
+-	    inEventSource->metaCast("AppleUSBRequestCompleter")) {
+-		result = true;
++	} else if (!__has_builtin(__builtin_load_member_function_pointer)) {
++		result = !OSDynamicCast(IOCommandGate, inEventSource);
+ #endif
+ 	} else if (controlG) {

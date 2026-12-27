@@ -1,0 +1,22 @@
+Copy frames around the vertical blanking of the panel (dragon_vblank reads the display controller's scan line), so no frame is seen torn, and
+report them as shown on that same refresh grid, a little ahead of the blanking: the compositor counts the next refresh from the time the
+previous frame was shown. That was the end of the copy, and every period came out longer by the time from the refresh to the copy (52 Hz).
+
+--- a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
++++ b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+@@ -69,1 +69,3 @@
+ extern "C" uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));
++// When the last frame could be shown and the next can; 1 in time to copy one, 0 too early, negative without a scan line.
++extern "C" int dragon_vblank(uint64_t *last,uint64_t *next);
+@@ -3090,2 +3092,5 @@
+         }
+         if(snapshotPin.deferFallbackKickIfActive())return;
++        if(uint64_t last,next;fenceTimer && !dragon_vblank(&last,&next)) {
++            fenceFor=nullptr;transferred=true;fenceTimer->wakeAtTime(next);return;
++        }
+@@ -3231,1 +3239,5 @@
+         const uint64_t nowAbs=mach_absolute_time();
++        if(uint64_t last,next;confirmedTime && dragon_vblank(&last,&next)>=0) {
++            nanoseconds_to_absolutetime(5000000ull,&next);
++            confirmedTime=last-next;
++        }

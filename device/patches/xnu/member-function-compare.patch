@@ -1,0 +1,41 @@
+Do not trust member function comparisons on arm64e with upstream clang.
+
+Without __builtin_load_member_function_pointer OSMemberFunctionCast yields the same virtual-call thunk for every object, so the kernel
+concluded that no driver overrides powerStateDidChangeTo, powerChangeDone or systemWillShutdown and never called them: AppleUSBXHCI did not
+create its ports. The base implementations are harmless to call. See workloop-active-sources.patch for the same defect in IOWorkLoop.
+
+diff --git a/iokit/Kernel/IOPMrootDomain.cpp b/iokit/Kernel/IOPMrootDomain.cpp
+index 4b42199..7445541 100644
+--- a/iokit/Kernel/IOPMrootDomain.cpp
++++ b/iokit/Kernel/IOPMrootDomain.cpp
+@@ -10872,7 +10872,7 @@ notifySystemShutdown( IOService * root, uint32_t messageType )
+ 				continue;
+ 			}
+ 
+-			if (baseFunc ==
++			if (__has_builtin(__builtin_load_member_function_pointer) && baseFunc ==
+ 			    OSMemberFunctionCast(void *, node, &IOService::systemWillShutdown)) {
+ 				continue;
+ 			}
+diff --git a/iokit/Kernel/IOServicePM.cpp b/iokit/Kernel/IOServicePM.cpp
+index cd18d0d..9e5529b 100644
+--- a/iokit/Kernel/IOServicePM.cpp
++++ b/iokit/Kernel/IOServicePM.cpp
+@@ -507,7 +507,7 @@ IOService::PMinit( void )
+ 		assert(fDriverCallEntry);
+ 
+ 		// Check for powerChangeDone override.
+-		if (OSMemberFunctionCast(void (*)(void),
++		if (!__has_builtin(__builtin_load_member_function_pointer) || OSMemberFunctionCast(void (*)(void),
+ 		    getResourceService(), &IOService::powerChangeDone) !=
+ 		    OSMemberFunctionCast(void (*)(void),
+ 		    this, &IOService::powerChangeDone)) {
+@@ -1338,7 +1338,7 @@ IOService::handleRegisterPowerDriver( IOPMRequest * request )
+ 
+ 		root = getPlatform()->getProvider();
+ 		assert(root);
+-		if (!root ||
++		if (!root || !__has_builtin(__builtin_load_member_function_pointer) ||
+ 		    ((OSMemberFunctionCast(void (*)(void),
+ 		    root, &IOService::powerStateDidChangeTo)) !=
+ 		    ((OSMemberFunctionCast(void (*)(void),

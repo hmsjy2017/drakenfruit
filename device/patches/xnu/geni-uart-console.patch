@@ -1,0 +1,159 @@
+Qualcomm GENI debug UART as an XNU serial console (transmit only), boot-arg geni-uart=<physical base>.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+index 032d9e0..99f04fa 100644
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -792,6 +792,124 @@ serial_hibernation_cleanup(void)
+ }
+ #endif /* HIBERNATION */
+ 
++#ifdef BCM2837
++
++/*
++ * Qualcomm GENI debug UART. Firmware leaves the serial engine clocked and set to
++ * 115200 8N1, so this only issues one single-byte TX command per character.
++ * The geni-uart boot-arg gives the physical base: it can lie below the arm-io
++ * window, where a devicetree node cannot describe it.
++ */
++#define GENI_UART_SIZE          0x4000
++#define GENI_STATUS             0x040
++#define GENI_STATUS_M_ACTIVE    0x1
++#define GENI_UART_TX_TRANS_LEN  0x270
++#define GENI_M_CMD0             0x600
++#define GENI_M_CMD0_START_WRITE (1U << 27)
++#define GENI_TX_FIFO            0x700
++#define GENI_STATUS_S_ACTIVE    0x1000
++#define GENI_RX_PACKING_CFG0    0x284
++#define GENI_RX_PACKING_CFG1    0x288
++#define GENI_S_CMD0             0x630
++#define GENI_S_CMD0_START_READ  (1U << 27)
++#define GENI_S_IRQ_STATUS       0x640
++#define GENI_S_IRQ_CLEAR        0x648
++#define GENI_RX_FIFO            0x780
++#define GENI_RX_FIFO_STATUS     0x804
++#define GENI_RX_FIFO_WORDS      0x1ffffff
++#define GENI_RX_LAST            (1U << 31)
++#define GENI_RX_LAST_VALID(s)   (((s) >> 28) & 7)
++/* Eight data bits, four bytes per word (geni_se_config_packing of Linux). */
++#define GENI_PACKING_4X8_0      0x4380e
++#define GENI_PACKING_4X8_1      0xc3e0e
++
++static vm_offset_t geni_uart_base = 0;
++
++#define geni_reg(offset) (*(volatile uint32_t *)(geni_uart_base + (offset)))
++
++static void
++geni_uart_init(void)
++{
++}
++
++static unsigned int
++geni_uart_transmit_ready(void)
++{
++	return !(geni_reg(GENI_STATUS) & GENI_STATUS_M_ACTIVE);
++}
++
++static void
++geni_uart_transmit_data(uint8_t c)
++{
++	geni_reg(GENI_UART_TX_TRANS_LEN) = 1;
++	geni_reg(GENI_M_CMD0) = GENI_M_CMD0_START_WRITE;
++	geni_reg(GENI_TX_FIFO) = c;
++}
++
++/* Firmware leaves the secondary sequencer reading, up to four bytes per FIFO word; only the last word can be partial. */
++static uint32_t geni_uart_rx_word;
++static uint32_t geni_uart_rx_left;
++
++static unsigned int
++geni_uart_receive_ready(void)
++{
++	uint32_t status;
++
++	if (geni_uart_rx_left != 0) {
++		return 1;
++	}
++	geni_reg(GENI_S_IRQ_CLEAR) = geni_reg(GENI_S_IRQ_STATUS);
++	status = geni_reg(GENI_RX_FIFO_STATUS);
++	if ((status & GENI_RX_FIFO_WORDS) == 0) {
++		return 0;
++	}
++	geni_uart_rx_word = geni_reg(GENI_RX_FIFO);
++	geni_uart_rx_left = 4;
++	if ((status & GENI_RX_FIFO_WORDS) == 1 && (status & GENI_RX_LAST) && GENI_RX_LAST_VALID(status) != 0) {
++		geni_uart_rx_left = GENI_RX_LAST_VALID(status);
++	}
++	return 1;
++}
++
++static uint8_t
++geni_uart_receive_data(void)
++{
++	uint8_t c = (uint8_t)geni_uart_rx_word;
++
++	geni_uart_rx_word >>= 8;
++	geni_uart_rx_left--;
++	return c;
++}
++
++SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) geni_uart_serial_functions =
++{
++	.init = geni_uart_init,
++	.transmit_ready = geni_uart_transmit_ready,
++	.transmit_data = geni_uart_transmit_data,
++	.receive_ready = geni_uart_receive_ready,
++	.receive_data = geni_uart_receive_data,
++	.device = SERIAL_GENI_UART
++};
++
++static bool
++geni_uart_setup(void)
++{
++	uint64_t base = 0;
++	if (!PE_parse_boot_argn("geni-uart", &base, sizeof(base)) || base == 0) {
++		return false;
++	}
++	geni_uart_base = ml_io_map(base, GENI_UART_SIZE);
++	if (!(geni_reg(GENI_STATUS) & GENI_STATUS_S_ACTIVE)) {
++		geni_reg(GENI_RX_PACKING_CFG0) = GENI_PACKING_4X8_0;
++		geni_reg(GENI_RX_PACKING_CFG1) = GENI_PACKING_4X8_1;
++		geni_reg(GENI_S_CMD0) = GENI_S_CMD0_START_READ;
++	}
++	register_serial_functions(&geni_uart_serial_functions);
++	return true;
++}
++
++#endif /* BCM2837 */
++
+ /**
+  * @brief This array maps "compatible" strings from the devicetree identifying
+  * different serial device drivers to their corresponding setup functions.
+@@ -908,6 +1026,13 @@ serial_init(void)
+ 
+ 	PE_parse_boot_argn("disable-uart-irq", &disable_uart_irq, sizeof(disable_uart_irq));
+ 
++#ifdef BCM2837
++	if (geni_uart_setup()) {
++		uart_initted = true;
++		return 1;
++	}
++#endif /* BCM2837 */
++
+ 	// Get the phandle of the serial device XNU has been configured to use.
+ 	uint32_t phandle;
+ 	if (!get_serial_device_phandle(&phandle)) {
+diff --git a/pexpert/pexpert/arm/protos.h b/pexpert/pexpert/arm/protos.h
+index f8fcbc2..eba80a9 100644
+--- a/pexpert/pexpert/arm/protos.h
++++ b/pexpert/pexpert/arm/protos.h
+@@ -47,7 +47,8 @@ typedef enum serial_device {
+ 	SERIAL_APPLE_UART=0x1,
+ 	SERIAL_DOCKCHANNEL=0x2,
+ 	SERIAL_PL011_UART=0x4,
+-	SERIAL_DCC_UART=0x8
++	SERIAL_DCC_UART=0x8,
++	SERIAL_GENI_UART=0x10
+ } serial_device_t;
+ 
+ kern_return_t serial_irq_enable(serial_device_t device);

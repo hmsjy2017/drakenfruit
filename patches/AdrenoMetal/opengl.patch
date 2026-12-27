@@ -1,0 +1,284 @@
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index b0e4293..aa89bb1 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -1884,6 +1884,7 @@ @interface NBFunction : NBObject
+ @property(nonatomic) std::string constantsText;   // name:type:hex of each constant value it was specialized with (the journal's)
+ @property(nonatomic,strong) NBLibrary *library;      // where it came from (stitching reads its bitcode), and the values it was
+ @property(nonatomic,strong) NSData *bitCodeHashData;
++@property(nonatomic,strong) NSData *pluginReturnData;   // OpenGL: what the translator tells the renderer (glFunction)
+ @property(nonatomic,strong) MTLFunctionConstantValues *constantValues;   // specialized with (nil: none), for the zero-rest rebuild of a refused pipeline
+ @end
+ @interface NBFunctionConstant : NSObject
+@@ -2283,6 +2284,7 @@ - (NBSampler *)withLodMin:(float)lodMin max:(float)lodMax {
+ @interface NBDepthStencil : NBObject
+ @property(nonatomic) NmbDepthStencil *handle;
+ @property(nonatomic,copy) NSString *dumpInfo;   // NATIVE_METAL_DUMP_CB: its depth test and write
++@property(nonatomic) BOOL readsDepth,writesDepth,readsStencil,writesStencil;   // OpenGL keeps or drops an attachment by them
+ @end
+ @implementation NBDepthStencil
+ - (void)dealloc {DetailSpan timing(13,(uintptr_t)_handle);nmb_depth_stencil_release(_handle);}
+@@ -5177,6 +5179,7 @@ - (void)finish {
+  if(queue)dispatch_async(queue,run);else run();
+  frontStage(traceNumber,self.commitIndex,14);
+ }
++- (void)commitAndHold {[self commit];}
+ - (void)commit {
+  MetalTimeScope mtlScope;
+  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
+@@ -5769,6 +5772,7 @@ - (NSUInteger)arrayLength {return _json[@"texture"]?reflectionValue(_json[@"text
+ - (NSString *)description {return [NSString stringWithFormat:@"<NBArgument %@ type %lu index %lu>",self.name,(unsigned long)self.type,(unsigned long)self.index];}
+ @end
+ @interface NBRenderPipelineReflection : MTLRenderPipelineReflection
++@property(nonatomic,strong) NSData *vertexPluginReturnData,*fragmentPluginReturnData;
+ @property(nonatomic,strong) NSArray *vertexList,*fragmentList;
+ @end
+ @implementation NBRenderPipelineReflection
+@@ -5780,13 +5784,19 @@ - (NSArray *)fragmentBindings {return _fragmentList;}
+ - (NSArray *)tileBindings {return @[];}
+ - (NSArray *)objectBindings {return @[];}
+ - (NSArray *)meshBindings {return @[];}
++// What the system's OpenGL renderer asks besides: instruction counts (none known) and Metal's private pipeline flags (none set).
++- (NSDictionary *)performanceStatistics {return @{};}
++- (NSUInteger)usageFlags {return 0;}
+ @end
+ @interface NBComputePipelineReflection : MTLComputePipelineReflection
++@property(nonatomic,strong) NSData *pluginReturnData;
+ @property(nonatomic,strong) NSArray *argumentList;
+ @end
+ @implementation NBComputePipelineReflection
+ - (NSArray *)arguments {return _argumentList;}
+ - (NSArray *)bindings {return _argumentList;}
++- (NSDictionary *)performanceStatistics {return @{};}
++- (NSUInteger)usageFlags {return 0;}
+ @end
+ // The runtime's JSON as objects (nil, with the reason logged, for a refusal).
+ static NSDictionary *reflectionJSON(NmbReflection *reflection,const char *what) {
+@@ -5819,6 +5829,133 @@ static id computeReflection(const NmbComputePipelineDescriptor *p) {
+  return reflection;
+ }
+ 
++// OpenGL's shaders come as Metal's own function objects holding GL IR (newFunctionWithGLCoreIR:). The translator Metal's compiler service
++// runs for them, the OpenGL renderer's libGLDPlugin, gives a module of ordinary AIR and a property list the renderer reads back from the
++// pipeline's reflection. The translated function stays with the object it came from.
++static id<MTLFunction> glFunction(id<MTLFunction> function) {
++ static const Class foreign=NSClassFromString(@"_MTLFunctionInternal");
++ if(!function || !foreign || ![(id)function isKindOfClass:foreign])return function;
++ static char key;static std::mutex lock;std::lock_guard<std::mutex> hold(lock);
++ if(id made=objc_getAssociatedObject(function,&key))return made;
++ static void *(*context)(),*(*write)(void *);static void (*disposeContext)(void *),(*disposeBuffer)(void *);
++ static const char *(*start)(void *);static size_t (*size)(void *);
++ static char *(*print)(void *);static void (*disposeText)(char *);
++ static void *(*copyText)(const char *,size_t,const char *);static int (*parse)(void *,void *,void **,char **);
++ static void *(*generate)(void *,const void *,size_t,const void *,size_t,void **,size_t *);
++ static const bool ready=[]{
++  void *plugin=dlopen("/System/Library/Extensions/AppleMetalOpenGLRenderer.bundle/Contents/PlugIns/libGLDPlugin32023.dylib",RTLD_NOW);
++  void *llvm=dlopen("/System/Library/PrivateFrameworks/GPUCompiler.framework/Versions/32023/Libraries/libLLVM.dylib",RTLD_NOW);
++  if(!plugin || !llvm)return false;
++  void (*initialize)()=(void (*)())dlsym(plugin,"oglCodeGenServiceInitialize");
++  generate=(decltype(generate))dlsym(plugin,"oglCodeGenServiceGenerateIRWithPluginDataAndPluginReturnData");
++  context=(decltype(context))dlsym(llvm,"LLVMContextCreate");disposeContext=(decltype(disposeContext))dlsym(llvm,"LLVMContextDispose");
++  write=(decltype(write))dlsym(llvm,"LLVMWriteBitcodeToMemoryBuffer");disposeBuffer=(decltype(disposeBuffer))dlsym(llvm,"LLVMDisposeMemoryBuffer");
++  start=(decltype(start))dlsym(llvm,"LLVMGetBufferStart");size=(decltype(size))dlsym(llvm,"LLVMGetBufferSize");
++  print=(decltype(print))dlsym(llvm,"LLVMPrintModuleToString");disposeText=(decltype(disposeText))dlsym(llvm,"LLVMDisposeMessage");
++  copyText=(decltype(copyText))dlsym(llvm,"LLVMCreateMemoryBufferWithMemoryRangeCopy");parse=(decltype(parse))dlsym(llvm,"LLVMParseIRInContext");
++  if(!initialize || !generate || !print || !disposeText || !copyText || !parse || !context || !disposeContext || !write || !disposeBuffer || !start || !size)return false;
++  initialize();return true;
++ }();
++ NSData *ir=[(id)function valueForKey:@"bitcodeData"],*state=[(id)function valueForKey:@"pluginData"];
++ if(!ready || !ir.length){NBLOG(@"native-metal: GL function: %s",ready?"no IR":"no translator");return function;}
++ void *gl=context(),*back=nullptr;size_t backBytes=0;NSData *air=nil;
++ if(void *module=generate(gl,ir.bytes,ir.length,state.bytes,state.length,&back,&backBytes)){
++  // The metadata as Metal's front end writes it: no lists of the plugin's own, one version each (linking its builtins repeats them), a Metal
++  // language version, which decides how a discard is lowered, a flat input without a sampling position, and a buffer with its type's size.
++  char *raw=print(module);NSMutableString *text=[NSMutableString stringWithUTF8String:raw];disposeText(raw);
++  static NSString *const edits[][2]={{@"(?m)^!(gld\\.plugin_info|air\\.compile_options) = .*\n",@""},
++   {@"(?m)^(!air\\.(language_)?version = !\\{!\\d+)[^}]*\\}",@"$1}"},
++   {@"!\"OpenGL GLSL\", i32 \\d+, i32 \\d+, i32 \\d+",@"!\"Metal\", i32 2, i32 3, i32 0"},{@"!\"air\\.[a-z]+\", !\"air\\.flat\"",@"!\"air.flat\""},
++   {@"!\"air\\.read(_write)?\", !\"air\\.arg_type_name\", !\"uchar\"",
++    @"!\"air.read$1\", !\"air.arg_type_size\", i32 1, !\"air.arg_type_align_size\", i32 1, !\"air.arg_type_name\", !\"uchar\""}};
++  for(auto &edit:edits)[text replaceOccurrencesOfString:edit[0] withString:edit[1] options:NSRegularExpressionSearch range:NSMakeRange(0,text.length)];
++  const char *ir8=text.UTF8String;char *why=nullptr;void *edited=nullptr;
++  if(parse(gl,copyText(ir8,strlen(ir8),"gl"),&edited,&why)){NBLOG(@"native-metal: GL function: %s",why?:"?");disposeText(why);edited=nullptr;}
++  if(void *buffer=edited?write(edited):nullptr){air=[NSData dataWithBytes:start(buffer) length:size(buffer)];disposeBuffer(buffer);}
++ }
++ disposeContext(gl);
++ NmbLibrary *handle=air?nmb_library_new(gDevice,air.bytes,air.length,true):nullptr;
++ NBLibrary *library=handle?[NBLibrary new]:nil;library.handle=handle;library.storage=air;
++ NBFunction *made=(NBFunction *)[library newFunctionWithName:@"__main"];
++ if(!made)NBLOG(@"native-metal: GL function refused (%lu bytes of AIR): %@",(unsigned long)air.length,lastError());
++ else {
++  made.pluginReturnData=back?[NSData dataWithBytes:back length:backBytes]:nil;
++  objc_setAssociatedObject(function,&key,made,OBJC_ASSOCIATION_RETAIN);
++ }
++ free(back);
++ return made?(id<MTLFunction>)made:function;
++}
++static NSData *pluginReturnData(id<MTLFunction> function) {return [(id)function isKindOfClass:[NBFunction class]]?((NBFunction *)function).pluginReturnData:nil;}
++
++// ---- OpenGL windows ----
++// The system's OpenGL renderer draws a window through a GL drawable: the front and the back IOSurface of a window server surface, which
++// the kernel's accelerator family keeps by the surface's number. AppKit reads the front one back in the same process (NSIOAccelSurface)
++// and hands it to Core Animation, so the pair is kept here, by the same number, for as long as a drawable shows it.
++@interface NBGLSurface : NSObject {@public IOSurfaceRef buffer[2];uint32_t window,width,height;uint64_t mode;}
++@end
++@implementation NBGLSurface
++- (void)drop {for(IOSurfaceRef &b:buffer)if(b){CFRelease(b);b=nullptr;}}
++- (void)dealloc {[self drop];}
++@end
++// The pixel size the window server has for surface `number`, one of this process's windows'.
++static bool glSurfaceSize(uint32_t number,uint32_t *window,CGSize *size) {
++ static void *const skyLight=dlopen("/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",RTLD_NOW);
++ static const auto connection=(int (*)())dlsym(skyLight,"SLSMainConnectionID");
++ static const auto windows=(int (*)(int,int,int,uint32_t *,int *))dlsym(skyLight,"SLSGetWindowList");
++ static const auto surfaces=(int (*)(int,uint32_t,int,uint32_t *,int *))dlsym(skyLight,"SLSGetSurfaceList");
++ static const auto resolution=(int (*)(int,uint32_t,uint32_t,double *,CGSize *))dlsym(skyLight,"SLSGetSurfaceResolution");
++ if(!connection || !windows || !surfaces || !resolution)return false;
++ const int self=connection();double scale;
++ if(*window && !resolution(self,*window,number,&scale,size))return true;
++ uint32_t list[1024];int count=0;
++ if(windows(self,self,1024,list,&count))return false;
++ for(int i=0;i<count;i++) {
++  uint32_t in[64];int n=0;
++  if(surfaces(self,list[i],64,in,&n) || std::find(in,in+n,number)==in+n)continue;
++  *window=list[i];return !resolution(self,*window,number,&scale,size);
++ }
++ return false;
++}
++@interface NBGLDrawable : NSObject
++@end
++@implementation NBGLDrawable {NBGLSurface *_surface;}
++static std::mutex gGLSurfaceLock;
++- (int)setDrawableSurface:(uint32_t)number mode:(uint64_t)mode colorDepthMode:(uint32_t)depth face:(uint32_t)face level:(uint32_t)level
++  volatile:(uint32_t)isVolatile fixedSource:(uint32_t)fixed scaleOptions:(uint32_t)options scaledWidth:(uint32_t)w scaledHeight:(uint32_t)h {
++ static NSMapTable<NSNumber *,NBGLSurface *> *const all=[NSMapTable strongToWeakObjectsMapTable];
++ std::lock_guard<std::mutex> hold(gGLSurfaceLock);
++ NBGLSurface *s=[all objectForKey:@(number)]?:[NBGLSurface new];
++ CGSize size={};
++ if(!number || !glSurfaceSize(number,&s->window,&size) || size.width<1 || size.height<1)return kIOReturnNotReady;
++ if(s->width!=size.width || s->height!=size.height || s->mode!=(mode&15)) {
++  [s drop];s->width=size.width;s->height=size.height;s->mode=mode&15;
++ }
++ [all setObject:s forKey:@(number)];_surface=s;
++ return 0;
++}
++- (id)lookupIOSurfaceAtIndex:(NSUInteger)index NS_RETURNS_RETAINED {
++ std::lock_guard<std::mutex> hold(gGLSurfaceLock);
++ if(!_surface || index>1)return nil;
++ IOSurfaceRef &b=_surface->buffer[index];
++ if(!b) {   // the renderer's colour depth modes: 8 bits a channel, 16, half, float, 10
++  uint32_t format,bytes;
++  switch(_surface->mode){case 11:format='b64a';bytes=8;break;case 12:format='RGhA';bytes=8;break;case 13:format='RGfA';bytes=16;break;
++                         case 15:format='l10r';bytes=4;break;default:format='BGRA';bytes=4;}
++  b=IOSurfaceCreate((__bridge CFDictionaryRef)@{(id)kIOSurfaceWidth:@(_surface->width),(id)kIOSurfaceHeight:@(_surface->height),
++    (id)kIOSurfaceBytesPerElement:@(bytes),(id)kIOSurfaceBytesPerRow:@((_surface->width*bytes+255)&~255u),(id)kIOSurfacePixelFormat:@(format)});
++ }
++ return (__bridge id)b;
++}
++- (uint16_t)clearDrawable {std::lock_guard<std::mutex> hold(gGLSurfaceLock);_surface=nil;return 0;}
++- (uint32_t)width {return _surface?_surface->width:0;}
++- (uint32_t)height {return _surface?_surface->height:0;}
++- (uint32_t)surfaceWidth {return self.width;}
++- (uint32_t)surfaceHeight {return self.height;}
++- (uint64_t)windowMode {return _surface?_surface->mode:0;}
++- (int)setSwapInterval:(int)interval limit:(int)limit {return 0;}
++- (int)setSwapRectX:(uint32_t)x y:(uint32_t)y w:(uint32_t)w h:(uint32_t)h {return 0;}
++@end
++
+ // ---- heaps ----
+ // Metal heaps over the runtime's: an automatic heap places each resource, a placement heap takes an offset. Resources made from one keep it
+ // alive (their `heap`); a heap's resources share its storage mode, CPU cache mode and (here) hazard tracking mode.
+@@ -6161,7 +6298,14 @@ - (void)initFeatureQueries {}
+ - (void)initGPUFamilySupport {}
+ - (void)initWorkarounds {}
+ - (NSString *)productName {return gName;}
+-- (NSString *)vendorName {char name[64]={};nmb_device_vendor_name(gDevice,name,sizeof name);return [NSString stringWithUTF8String:name];}
++// The system's OpenGL renderer stops on a vendor it does not know ("Unknown GPU!!") unless the device is Apple5 or later: it alone reads a
++// name with a desktop vendor in it and takes that vendor's ordinary path.
++- (NSString *)vendorName {
++ char name[64]={};nmb_device_vendor_name(gDevice,name,sizeof name);
++ Dl_info caller;
++ if(dladdr(__builtin_return_address(0),&caller) && caller.dli_fname && strstr(caller.dli_fname,"/AppleMetalOpenGLRenderer"))strlcat(name," (as NVIDIA)",sizeof name);
++ return [NSString stringWithUTF8String:name];
++}
+ - (MTLSize)maxThreadsPerThreadgroup {
+  uint64_t s[3]={};if(!nmb_device_max_threads_per_threadgroup(gDevice,s))NBLOG(@"native-metal: maxThreadsPerThreadgroup: %@",lastError());
+  return MTLSizeMake(s[0],s[1],s[2]);
+@@ -6211,6 +6355,7 @@ - (NSUInteger)recommendedMaxWorkingSetSize {
+  if(iconMetalTrace()) {static std::atomic<bool> seen{false};if(!seen.exchange(true))iconMetalText("metal-queue allocated from client MTLDevice");}
+  NBQueue *queue=[NBQueue new];queue.handle=handle;return (id<MTLCommandQueue>)queue;
+ }
++- (id)newGLDrawable NS_RETURNS_RETAINED {return [NBGLDrawable new];}
+ - (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)d {
+  if(!d)return nil;
+  NmbHeap *handle=nmb_heap_new(gDevice,d.type,d.size,(uint64_t)d.resourceOptions);
+@@ -6488,6 +6633,7 @@ - (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d compl
+ - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function options:(MTLPipelineOption)options
+                                                          reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
+  if(reflection)*reflection=nil;
++ function=glFunction(function);
+  if(![(id)function isKindOfClass:[NBFunction class]] || ![(NBFunction *)function handle]){if(error)*error=nbError(@"foreign function");return nil;}
+  const NmbPipelineOptions creation={(uint64_t)options,nullptr,0};
+  const uint64_t pipelineBegan=nowUs();const NBCost costBegan=NBCost::now();
+@@ -6519,12 +6665,15 @@ - (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d compl
+  if(reflection && wantsReflection(options)) {
+   NmbComputePipelineDescriptor p={};p.function=built.handle;p.max_call_stack_depth=1;
+   *reflection=(MTLComputePipelineReflection *)computeReflection(&p);
++  ((NBComputePipelineReflection *)*reflection).pluginReturnData=pluginReturnData(function);
+  }
+  NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;gPipelines++;if(error)*error=nil;return (id<MTLComputePipelineState>)state;
+ }
+ - (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)options
+                                                        reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
+  if(reflection)*reflection=nil;
++ id<MTLFunction> kernel=glFunction(d.computeFunction);
++ if(kernel!=d.computeFunction){d=[d copy];d.computeFunction=kernel;}
+  NmbComputePipelineDescriptor p={};std::vector<NmbFunction *> linked,privateLinked;
+  if(!computeDescriptor(d,&p,linked,privateLinked,error))return nil;
+  std::vector<NmbBinaryArchive *> archives;
+@@ -6558,7 +6707,10 @@ - (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d compl
+   noteProblem([NSString stringWithFormat:@"compute %@ k=%s: %@",f.name,f.constantsText.c_str(),lastError()]);
+   return failWith<id<MTLComputePipelineState>>(error,@"compute pipeline",nil);
+  }
+- if(reflection && wantsReflection(options))*reflection=(MTLComputePipelineReflection *)computeReflection(&p);
++ if(reflection && wantsReflection(options)) {
++  *reflection=(MTLComputePipelineReflection *)computeReflection(&p);
++  ((NBComputePipelineReflection *)*reflection).pluginReturnData=pluginReturnData(d.computeFunction);
++ }
+  NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;state.label=d.label;gPipelines++;
+  if(error)*error=nil;return (id<MTLComputePipelineState>)state;
+ }
+@@ -6584,6 +6736,8 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)options
+                                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
+  if(reflection)*reflection=nil;
++ id<MTLFunction> vertex=glFunction(d.vertexFunction),fragment=glFunction(d.fragmentFunction);
++ if(vertex!=d.vertexFunction || fragment!=d.fragmentFunction){d=[d copy];d.vertexFunction=vertex;d.fragmentFunction=fragment;}
+  auto *p=new NBRenderDescriptor();
+  if(!renderDescriptor(d,p,error)) {
+   static std::atomic<int> told{0};
+@@ -6614,7 +6768,11 @@ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d
+                    d.fragmentFunction.name,d.vertexFunction.name,(unsigned long long)(nowUs()-pipelineBegan));
+   }
+  }
+- if(handle && reflection && wantsReflection(options))*reflection=(MTLRenderPipelineReflection *)renderReflection(p);
++ if(handle && reflection && wantsReflection(options)) {
++  NBRenderPipelineReflection *made=renderReflection(p);
++  made.vertexPluginReturnData=pluginReturnData(vertex);made.fragmentPluginReturnData=pluginReturnData(fragment);
++  *reflection=(MTLRenderPipelineReflection *)made;
++ }
+  delete p;
+  std::string cost=gJournalPath.empty()?std::string():NBCost::now().since(costBegan);
+  if(handle && haveCacheBefore) {
+@@ -6739,6 +6897,11 @@ - (NSUInteger)requiredLinearTextureBytesPerRowForDescriptor:(MTLTextureDescripto
+  NmbDepthStencil *handle=nmb_depth_stencil_new(gDevice,&s);
+  if(!handle){NBLOG(@"native-metal: depth/stencil state refused: %@",lastError());return nil;}
+  NBDepthStencil *state=[NBDepthStencil new];state.handle=handle;
++ state.readsDepth=d.depthCompareFunction!=MTLCompareFunctionAlways;state.writesDepth=d.depthWriteEnabled;
++ for(MTLStencilDescriptor *side:{d.frontFaceStencil,d.backFaceStencil})if(side) {
++  state.readsStencil|=side.stencilCompareFunction!=MTLCompareFunctionAlways;
++  state.writesStencil|=side.writeMask && (side.stencilFailureOperation || side.depthFailureOperation || side.depthStencilPassOperation);
++ }
+  if(dumpRange().first)state.dumpInfo=[NSString stringWithFormat:@"compare %lu write %d%@",(unsigned long)d.depthCompareFunction,d.depthWriteEnabled,
+                                       d.frontFaceStencil.stencilCompareFunction!=MTLCompareFunctionAlways || d.frontFaceStencil.depthStencilPassOperation?@" stencil":@""];
+  return (id<MTLDepthStencilState>)state;

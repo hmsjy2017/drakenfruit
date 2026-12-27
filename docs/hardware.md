@@ -1,0 +1,177 @@
+# Hardware and how the port works
+
+Measured on the board in Linux (Radxa OS, kernel 7.0.11-10-qcom, EL1).
+
+| What | Value |
+|---|---|
+| CPU | 4x Cortex-A78C (`410fd4b0`) + 4x Cortex-X1C (`410fd4c0`) |
+| `ID_AA64MMFR0_EL1` | `0x101122`: 4, 16 and 64 KiB pages, 40-bit PA |
+| `ID_AA64ISAR1_EL1` | `0x1200031`: PAC present (QARMA5, address and generic keys). **No FJCVTZS, no FCMA** |
+| `ID_AA64ISAR0_EL1` | `0x10100010211120`: LSE present. **No SHA3, no SHA512** |
+| `ID_AA64PFR0_EL1` | `0x1100000011111112`: **no DIT** |
+| Exception level of the OS | EL1 |
+| Interrupts | GICv3, 960 SPIs, GICR of CPU0 `0x17a60000`, stride `0x20000` |
+| Core start | PSCI 1.1 |
+| RAM | 14 GiB `0x80000000`-`0x3ffffffff` and 2 GiB `0x800000000`-`0x87fffffff`, with reserved holes |
+| NVMe | PCIe domain 0002, PCIe 2A `0x1c20000`, DBI `0x3c000000`, ECAM `0x500000000` |
+| Ethernet | PCIe 3A `0x1c10000`, DBI `0x34000000`; Toshiba TC956x `1179:0220`, two functions for two ports, QCA8081 PHYs (MDIO 0x1c) |
+| Console | `ttyMSM0`: GENI UART `0x884000`, SPI 583, 115200 8N1 |
+| GPU | Adreno `0x3d00000`, GMU `0x3d6a000`, SMMU `0x3da0000`; SPI 300 (GPU), 305 (GMU) |
+| USB | DWC3 `0xa400000`, `0xa600000`, `0xa800000` |
+| CPU clocks | EPSS `0x18590000` (L3), `0x18591000` (A78C), `0x18592000` (X1C); the firmware keeps the maximum: 1689, 2438, 2995 MHz |
+| Memory bandwidth | RPMh votes through the apps RSC `0x18220000`+`0xd00`: MC0, SH0, ACV; copying is 1.5 times slower without them |
+| Temperature | TSENS `0xc263000`, `0xc265000` (cores), `0xc251000`, `0xc252000` (GPU) |
+| Fan | not in the Linux device tree; no OS controls it |
+
+The ID registers were read by a kernel module on each of the 8 cores and are identical.
+
+## Constraints the port takes into account
+
+- The UART is below 16 MiB, the UniXNU device tree generator does not accept such addresses. The kernel argument
+  `geni-uart=0x884000` gives the address.
+- XNU gets 15 GiB: the kernel window is 11.75 GiB at `0x100000000`, the rest (pieces below 4 GiB and the upper bank) is attached page by
+  page (`owned_memory_outside_ranges`, `device/patches/xnu/upper-memory.patch`).
+
+## Boot
+
+- Firmware -> `\EFI\BOOT\BOOTAA64.EFI` on the NVMe ESP (this is UniXNU.efi) -> `\EFI\UniXNU\unixnu.toml` and `Payloads` beside it.
+- F2 opens the setup, F12 the boot menu; both also work over UART. BootOrder is honored only with
+  Radxa Platform Configuration > Boot Device Order > Prioritize UEFI Boot Order enabled (UEFI variable `DisableBootOrder` = 0).
+- The firmware describes RAM as three ranges: `0x80000000`+`0x37300000`, `0xC0000000`+`0x340000000`, `0x800000000`+`0x80000000`.
+
+## XNU
+
+- The CPU lacks FJCVTZS, FCMA, SHA3, SHA512, FRINTTS and the DIT bit, and macOS uses them: the kernel executes them instead
+  (`device/patches/xnu/insn-emulation.patch`). The results were compared with Apple silicon.
+- PCIe 2A stays up after UEFI and the driver uses it as it is: DBI `0x3c000000`, ATU `0x3c001000`, configuration window `0x3c100000`,
+  NVMe BAR0 `0x3c300000`.
+- NVMe completes by interrupt (MSI, SPI 86) after 10 us of polling; data goes through a bounce buffer. Device memory is mapped
+  write-combined: the kernel clears buffers with `dc zva`, which faults on uncached device memory.
+- `interrupts` properties in the DTS crash the kernel: IOKit looks for the interrupt parent by `AAPL,phandle`.
+- The kernel memory window, physmap, zones and compressor share 48 GiB of addresses, hence `window-auto=0`.
+- RAM mapped uncached must be Normal NC, not Device (`dram-normal.patch`): otherwise an unaligned access crashes System Information and
+  Terminal.
+- Caches: Apple cores find dirty lines even on an uncached access, Cortex cores do not. The cache has to be flushed when page attributes
+  change (`uncached-flush.patch`), otherwise there are stripes on the screen.
+- X1C cores are used first: `fast-cpus=0xf0` (`fast-cores.patch`). The scheduler fills idle fast cores before slow ones and moves a thread
+  that keeps running on a slow core to a fast one that became idle.
+- USB (DWC3) and network: rings are in normal memory, snooping is on; ASPM L1 on port 3A is off.
+- Shut Down and Restart in the Apple menu work (PSCI `SYSTEM_OFF` and `SYSTEM_RESET`): the board then takes 0 W and starts with a short
+  press of the button. Sleep is disabled (`sleep-disabled`), the menu item does nothing.
+- System updates are blocked: the kernel does not run any program named `softwareupdated` (`deny-by-name.patch`, `deny-exec` in
+  `device/board.toml`). An update would replace the system volume with one that this kernel does not match.
+
+## Metal
+
+- AdrenoMetal translates Metal calls, metal2vulkan translates shaders, Mesa Turnip drives the GPU. The kernel side is Adreno740 and
+  ArmSmmu4K of UniXNU with changes for Adreno 690 (`device/patches/gpu`, `device/package/DragonGpu.cpp`).
+- Our change of metal2vulkan (`patches/metal2vulkan-cells.patch`): structures that hold plain data next to an array of textures with an
+  index computed by the shader.
+
+## OpenGL
+
+- OpenGL in macOS runs on top of Metal (`AppleMetalOpenGLRenderer`), up to version 4.1. The renderer accepts only GPUs it knows, so it sees
+  the device name with ` (as NVIDIA)` appended, and the system's `libGLDPlugin` translates GL IR shaders
+  (`patches/AdrenoMetal/opengl.patch`).
+- Windows: Apple's kernel holds the front and back buffers of a window surface, here the plug-in does (`NBGLDrawable`); AppKit takes the
+  front one in the same process. WebGL in Safari works through Metal.
+- Tessellation and some geometry shaders take the renderer's software path. A `GL_SAMPLES_PASSED` query with multisampling counts pixels,
+  not samples. Everything else was compared with an M1; colors differ in the lowest bit.
+
+## Display
+
+- The CPU copies WindowServer frames into the UEFI framebuffer (0.6 ms for 1920x1080). To avoid tearing the copy starts at vertical
+  blanking: the INTF block of display controller MDSS0 gives the scan line (`dragon_vblank`, `device/patches/display/vblank.patch`).
+- WindowServer counts the next frame from the reported display time, so that time is tied to the scanout. With the end of the copy
+  reported instead it was 52 frames per second, not 60.
+
+## USB-C: the second display
+
+- If a monitor is connected at power-on, UEFI brings up DisplayPort by itself (MDSS0 DP0, INTF 0) and scales its buffer to it with two
+  planes (VIG 0 and 1, CTL 0). `DragonDisplay.cpp` switches these planes to WindowServer surfaces through its own SMMU table (stream
+  0x1000, mask 0x402), without copying or scaling.
+- Hot plug is reported by the ADSP firmware: channel `PMIC_RTR_ADSP_APPS`, owner 0x800c. It opens the channel only once, so the client
+  registers before the firmware starts. Starting the ADSP renegotiates USB-C and the UEFI link is lost; the kernel brings it back in a
+  couple of seconds.
+- `DragonDp.cpp` does what Linux does: SBU switch (GPIO 164 and 101), PHY `0x88eb000`, AUX, EDID, link training, stream. After UEFI the
+  controller needs a reset while the link clock is running, otherwise it emits no training patterns. `startPipe()` starts the DPU pipeline.
+- A sleeping monitor does not raise HPD until it is asked over AUX.
+- The PHY is given to DisplayPort entirely, so the port has only USB 2 while a monitor is connected.
+- DP registers are accessible only with the link clock on (DISPCC `0xaf0205c`, `0xaf02090` for HDMI): otherwise the kernel dies of SError.
+- HDMI is DP2 and INTF 6. INTF counts two pixels per clock.
+- The other port: DP1 (`0xae98000`), PHY `0x8903000`, INTF 4, SBU switch on GPIO 47 and 48. macOS has one external display: it goes to the
+  port where a monitor appeared first. Sound goes to the same port.
+- The physical size from the EDID must be reported, otherwise macOS takes the monitor for a TV and asks for the mode every time.
+- The display SMMU table has its own ASID and the TLB is flushed through its context. With a shared ASID there were stripes after
+  reconnecting.
+
+## ADSP and audio
+
+- UEFI starts a reduced ADSP and stops it at ExitBootServices only if the loader image is marked `EfiLoaderCode`
+  (`handoff-adsp.patch`). Otherwise starting it again from the kernel resets the board.
+- The full firmware `qcadsp8280.mbn` comes from the Radxa package. The AudioReach graph repeats the exchange of Linux: a ring in memory,
+  volume, DisplayPort output number 2 (HDMI) or 0 (USB-C), or the codec port. The DSP accesses memory as SMMU stream 0xc01.
+- 3.5 mm (`DragonCodec.cpp`): WCD9385 on two SoundWire buses. Audio goes over the first (`0x3210000`), registers are reached through the
+  second (`0x3330000`). The ADSP turns on LPASS clocks (service 2, module 2), codec reset is GPIO 106. The order of the steps was traced
+  in Linux. Registers of the RX block and the codec match Linux while a tone is playing. The jack is not detected yet: the
+  Headphones device is always there.
+- The CoreAudio plug-in (`audio/`) writes straight into the ring; timestamps come from the 10 ms periods the DSP has completed.
+
+## GPU frequency and power
+
+The GPU runs at 547 MHz. The kernel argument `gpu-level=8` gives 690 MHz (compute is 25 % faster, textures 12 %), but under full load of
+the GPU and six CPU cores the board took up to 57 W and restarted after four minutes: the firmware reported `PON by SMPL`, a power dip.
+The same load at 547 MHz (up to 52 W, CPU 96 C, GPU 62 C) ran for the whole five minutes. Linux on the same board takes 43-45 W with all
+eight cores and the GPU at 690 MHz loaded, and 8-9 W idle; macOS takes 13-16 W idle. The reason for the idle difference is not known. Core
+sleep through PSCI (`CPU_SUSPEND`) and a lower vote for memory speed did not change it, so they are not in the build. Not tried: turning
+the GPU off between frames. Take a power supply with a reserve; a 90 W one was used here.
+
+## Wi-Fi
+
+- A MediaTek MT7922 module (AMD RZ616) in the M.2 E-key slot: PCIe 4 `0x1c00000`, DBI `0x30000000`, SPI 141 (MSI). Its Bluetooth half is on
+  USB (`0489:e0d8`).
+- The driver is mt7921e and mac80211 of Linux 7.0.14 on the [Ath12kWifi](https://github.com/UniXNU/Ath12kWifi) shim (`device/wifi/`),
+  supported by `DragonWifi.cpp`.
+- The module addresses 32 bits and there is no contiguous memory below 4 GiB: the inbound window of the port maps bus address `0xc0000000`
+  to a 32 MiB buffer.
+- macOS sees the interface as AirPort (`vendor/sheng/wifi`); `wpa_supplicant` does scanning and keys (`wifi/`).
+- `airportd` waits for `wifip2pd` without a limit, and UniXNU forbids starting it by default. Hence `deny-exec` in `board.toml`.
+
+## AirDrop
+
+- AirDrop works over AWDL: `awdl0` is made by `vendor/sheng/wifi/WifiAwdl.cpp` on top of cfg80211 on the same MT7922. Receiving from a phone
+  and sending to a Mac were tested; a 4.3 MB photo took about 25 seconds.
+- The Share menu and AirDrop need an unlocked key store. There is no Secure Enclave here; the software `AppleKeyStoreState` plays its part:
+  the key is random, created on first start and kept on the Data volume. **So keys have no hardware protection.**
+- Some Apple services refuse to run in a virtual machine, while AMFI needs the `vmm-present` flag. `vmm-hide` in `board.toml` hides it from
+  them.
+
+## Passwords
+
+- `opendirectoryd` wants to keep the first password of a new system in the Secure Enclave (SecureToken). APFS cannot write that record here,
+  the password is not stored at all and Setup Assistant waits forever after *Create a Mac Account*. `installer/resign.py --return-zero` makes
+  its module `PlistFile` say that no user is eligible, so every password is an ordinary salted hash. FileVault is therefore not available.
+- The patched module is shown over Apple's by `addon-opendirectory.patch`; the volume itself is not changed.
+
+## Bluetooth
+
+- The other half of the MT7922: USB `0489:e0d8`, interface 0 has HCI events (interrupt) and ACL (bulk), interface 1 voice (SCO).
+- `bluetoothd` of macOS talks to the controller in H4 through `/dev/cu.BLTH`. The device is made by `qbt_tty.c` of
+  [QcaBluetooth](https://github.com/UniXNU/QcaBluetooth), the bridge to it is `device/package/DragonBluetooth.cpp`, and the daemon
+  `bluetooth/dragonbt.c` loads the MediaTek firmware over USB and passes packets.
+- `bluetoothd` expects Broadcom controllers, so QcaBluetooth patches it. The patch fits only build 26C5035r; the installer takes the file
+  from the installed system volume, patches it and signs it on the board.
+- Headset voice (SCO) uses isochronous USB transfers added by `DragonUsb.cpp`. Tested: a keyboard (LE), music and a microphone.
+  The codecs are those of macOS: AAC and SBC, no aptX or LDAC.
+
+## Model and serial number
+
+- Model Mac17,16 (Mac mini): the same chip as in the UniXNU profile, but a desktop.
+- The serial number is computed from the processor's own number (SMEM item 137; `/sys/devices/soc0/serial_number` in Linux) with SHA-256.
+  It is constant and different on every board.
+
+## Disk
+
+GPT: EFI, iSC, Macintosh HD, SystemOS, App, Data, Drakenfruit (ext4, the installer's build directory). The three system volumes are Apple's
+images, bit for bit. Without the iSC container and its volumes with the roles Preboot, xART and Hardware launchd stops at `mount-phase-1`.
+Data is filled from `/System/Library/Templates/Data`, as Apple's own installer does.

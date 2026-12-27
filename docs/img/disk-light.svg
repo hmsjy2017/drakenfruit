@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 328" width="800" height="328" role="img" aria-label="NVMe drive, longer is better" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14">
+<text x="0" y="20" font-size="16" font-weight="600" fill="#191919">NVMe drive, longer is better</text>
+<rect x="270" y="31" width="10" height="10" rx="2" fill="#257de0"/><text x="286" y="40" font-size="13" fill="#666666">macOS</text>
+<rect x="346" y="31" width="10" height="10" rx="2" fill="#f47230"/><text x="362" y="40" font-size="13" fill="#666666">Linux</text>
+<text x="256" y="75" text-anchor="end" fill="#191919">Sequential read, 1 MiB</text>
+<path d="M270 58h383.8q4 0 4 4v3q0 4 -4 4h-383.8z" fill="#257de0"/>
+<text x="665.8" y="68" font-size="12" fill="#666666">3 060 MB/s</text>
+<path d="M270 71h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#f47230"/>
+<text x="678.0" y="81" font-size="12" fill="#666666">3 156 MB/s</text>
+<path d="M269.5 55v30" stroke="#c2c2c2"/>
+<text x="256" y="119" text-anchor="end" fill="#191919">Sequential write, 1 MiB</text>
+<path d="M270 102h371.4q4 0 4 4v3q0 4 -4 4h-371.4z" fill="#257de0"/>
+<text x="653.4" y="112" font-size="12" fill="#666666">2 043 MB/s</text>
+<path d="M270 115h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#f47230"/>
+<text x="678.0" y="125" font-size="12" fill="#666666">2 177 MB/s</text>
+<path d="M269.5 99v30" stroke="#c2c2c2"/>
+<text x="256" y="163" text-anchor="end" fill="#191919">Random read, 4 KiB, 1 thread</text>
+<path d="M270 146h193.1q4 0 4 4v3q0 4 -4 4h-193.1z" fill="#257de0"/>
+<text x="475.1" y="156" font-size="12" fill="#666666">8 390 IOPS</text>
+<path d="M270 159h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#f47230"/>
+<text x="678.0" y="169" font-size="12" fill="#666666">17 029 IOPS</text>
+<path d="M269.5 143v30" stroke="#c2c2c2"/>
+<text x="256" y="207" text-anchor="end" fill="#191919">Random read, 4 KiB, 8 threads</text>
+<path d="M270 190h217.2q4 0 4 4v3q0 4 -4 4h-217.2z" fill="#257de0"/>
+<text x="499.2" y="200" font-size="12" fill="#666666">45 781 IOPS</text>
+<path d="M270 203h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#f47230"/>
+<text x="678.0" y="213" font-size="12" fill="#666666">82 770 IOPS</text>
+<path d="M269.5 187v30" stroke="#c2c2c2"/>
+<text x="256" y="251" text-anchor="end" fill="#191919">Random write, 4 KiB, 1 thread</text>
+<path d="M270 234h24.5q4 0 4 4v3q0 4 -4 4h-24.5z" fill="#257de0"/>
+<text x="306.5" y="244" font-size="12" fill="#666666">4 227 IOPS</text>
+<path d="M270 247h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#f47230"/>
+<text x="678.0" y="257" font-size="12" fill="#666666">59 407 IOPS</text>
+<path d="M269.5 231v30" stroke="#c2c2c2"/>
+<text x="256" y="295" text-anchor="end" fill="#191919">Random write, 4 KiB, 8 threads</text>
+<path d="M270 278h32.4q4 0 4 4v3q0 4 -4 4h-32.4z" fill="#257de0"/>
+<text x="314.4" y="288" font-size="12" fill="#666666">20 776 IOPS</text>
+<path d="M270 291h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#f47230"/>
+<text x="678.0" y="301" font-size="12" fill="#666666">228 482 IOPS</text>
+<path d="M269.5 275v30" stroke="#c2c2c2"/>
+</svg>

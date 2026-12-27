@@ -1,0 +1,44 @@
+Weak definitions of the optional platform hooks.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -1340,3 +1340,38 @@
+ 	}
+ #endif /* APPLE_UART */
+ }
++
++#ifdef BCM2837
++/*
++ * Hooks that the ArmCpu driver and the OS profile look up as weak imports. The static kernel link cannot leave
++ * them undefined, so these weak definitions stand in until a board or profile option provides the real ones.
++ * Hidden, because the prelink accepts no weak binds in the chained fixups.
++ */
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wmissing-variable-declarations"
++#pragma clang diagnostic ignored "-Wmissing-prototypes"
++#define OPTIONAL_HOOK __attribute__((weak, used, visibility("hidden")))
++OPTIONAL_HOOK void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
++OPTIONAL_HOOK boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t cpu_id, boolean_t no_local_timer,
++    boolean_t (*migrate_local_timers)(void)) = NULL;
++OPTIONAL_HOOK void (*arm64_platform_idle_resume_hook)(cpu_id_t cpu_id) = NULL;
++OPTIONAL_HOOK volatile uint32_t native_legacy_panel_off = 0;
++OPTIONAL_HOOK volatile uint32_t native_external_display_active = 0;
++OPTIONAL_HOOK volatile uint32_t sheng_system_sleeping = 0;
++OPTIONAL_HOOK volatile int native_gpu_addon_stage = 0;
++OPTIONAL_HOOK volatile int native_owner_root_accepted = 0;
++OPTIONAL_HOOK volatile int32_t native_owner_root_mount_device = -1; /* NODEV */
++OPTIONAL_HOOK bool
++sheng_sched_has_active_gpu_render(void)
++{
++	return false;
++}
++OPTIONAL_HOOK void
++native_exit_trace(__unused int pid, __unused const char *name, __unused int status)
++{
++}
++/* log2 of the kernel stack alignment. XnuPrelink binds AMFI's stack room check to it. */
++_Static_assert((KERNEL_STACK_SIZE & (KERNEL_STACK_SIZE - 1)) == 0, "stacks are aligned to their size");
++__attribute__((used)) const uint32_t unixnu_kernel_stack_shift = __builtin_ctzl(KERNEL_STACK_SIZE);
++#pragma clang diagnostic pop
++#endif /* BCM2837 */

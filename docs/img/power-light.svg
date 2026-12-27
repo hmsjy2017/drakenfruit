@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 152" width="800" height="152" role="img" aria-label="Power from the wall, shorter is better" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14">
+<text x="0" y="20" font-size="16" font-weight="600" fill="#191919">Power from the wall, shorter is better</text>
+<rect x="270" y="31" width="10" height="10" rx="2" fill="#257de0"/><text x="286" y="40" font-size="13" fill="#666666">macOS</text>
+<rect x="346" y="31" width="10" height="10" rx="2" fill="#f47230"/><text x="362" y="40" font-size="13" fill="#666666">Linux</text>
+<text x="256" y="75" text-anchor="end" fill="#191919">Idle desktop, upper reading</text>
+<path d="M270 58h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#257de0"/>
+<text x="678.0" y="68" font-size="12" fill="#666666">16 W</text>
+<path d="M270 71h221.0q4 0 4 4v3q0 4 -4 4h-221.0z" fill="#f47230"/>
+<text x="503.0" y="81" font-size="12" fill="#666666">9 W</text>
+<path d="M269.5 55v30" stroke="#c2c2c2"/>
+<text x="256" y="119" text-anchor="end" fill="#191919">Full CPU and GPU load, upper reading</text>
+<path d="M270 102h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#257de0"/>
+<text x="678.0" y="112" font-size="12" fill="#666666">52 W</text>
+<path d="M270 115h342.2q4 0 4 4v3q0 4 -4 4h-342.2z" fill="#f47230"/>
+<text x="624.2" y="125" font-size="12" fill="#666666">45 W</text>
+<path d="M269.5 99v30" stroke="#c2c2c2"/>
+</svg>

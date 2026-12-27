@@ -1,0 +1,56 @@
+The clutch scheduler takes the lowest numbered idle core and leaves a thread where it last ran. On a board with cores of different
+speed in one processor set, fast-cpus=<mask> names the fast ones: idle fast cores are used first, and a thread that spends its quantum
+on a slow core while a fast one is idle moves there. Without the argument nothing changes.
+
+--- a/osfmk/kern/processor.c
++++ b/osfmk/kern/processor.c
+@@ -65,6 +65,7 @@
+ #if !SCHED_TEST_HARNESS
+ 
+ #include <mach/boolean.h>
++#include <pexpert/pexpert.h>
+ #include <mach/policy.h>
+ #include <mach/processor.h>
+ #include <mach/processor_info.h>
+@@ -813,6 +814,11 @@
+ 	 */
+ 	pset->perfcontrol_cpu_preferred_bitmask = 0;
+ 	pset->perfcontrol_cpu_migration_bitmask = 0;
++	uint64_t fast_cpus = 0;
++	if (PE_parse_boot_argn("fast-cpus", &fast_cpus, sizeof(fast_cpus)) && fast_cpus != 0) {
++		pset->perfcontrol_cpu_preferred_bitmask = fast_cpus;
++		pset->perfcontrol_cpu_migration_bitmask = ~fast_cpus;
++	}
+ 	pset->cpu_preferred_last_chosen = -1;
+ 
+ 	if (pset != sched_boot_pset) {
+--- a/osfmk/kern/sched_clutch.c
++++ b/osfmk/kern/sched_clutch.c
+@@ -3336,6 +3336,16 @@
+ 
+ #endif /* !SCHED_TEST_HARNESS */
+ 
++/* The quantum ran out on a core to be avoided and a better one is idle (fast-cpus). */
++static bool
++sched_clutch_thread_avoid_processor(processor_t processor, thread_t thread, ast_t reason)
++{
++	processor_set_t pset = processor->processor_set;
++	return (reason & AST_QUANTUM) && thread->bound_processor != processor &&
++	       bit_test(pset->perfcontrol_cpu_migration_bitmask, processor->cpu_id) &&
++	       (pset->cpu_state_map[PROCESSOR_IDLE] & pset->recommended_bitmask & ~pset->perfcontrol_cpu_migration_bitmask) != 0;
++}
++
+ const struct sched_dispatch_table sched_clutch_dispatch = {
+ 	.sched_name                                     = "clutch",
+ 	.init                                           = sched_clutch_init,
+@@ -3356,8 +3366,8 @@
+ 	.processor_runq_count                           = sched_clutch_runq_count,
+ 	.processor_bound_count                          = sched_clutch_processor_bound_count,
+ 	.multiple_psets_enabled                         = TRUE,
+-	.avoid_processor_enabled                        = FALSE,
+-	.thread_avoid_processor                         = NULL,
++	.avoid_processor_enabled                        = TRUE,
++	.thread_avoid_processor                         = sched_clutch_thread_avoid_processor,
+ 	.update_thread_bucket                           = sched_clutch_update_thread_bucket,
+ 	.cpu_init_completed                             = NULL,
+ 	.thread_eligible_for_pset                       = NULL,

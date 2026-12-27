@@ -1,0 +1,346 @@
+diff --git a/bridge/patches/0097-dragon.patch b/bridge/patches/0097-dragon.patch
+new file mode 100644
+index 0000000..3435ef7
+--- /dev/null
++++ b/bridge/patches/0097-dragon.patch
+@@ -0,0 +1,340 @@
++diff --git a/crates/metal2vulkan/src/memory/provenance.rs b/crates/metal2vulkan/src/memory/provenance.rs
++index 7c95219..6db0960 100644
++--- a/crates/metal2vulkan/src/memory/provenance.rs
+++++ b/crates/metal2vulkan/src/memory/provenance.rs
++@@ -1408,7 +1408,7 @@ impl<'a> Cx<'a> {
++             }
++             // A pointer loaded from a forwarding cell is one of the pointers stored at its slot.
++             if let Some(me) = self.ptr_index(Value::Inst(id)) {
++-                if let Some(x) = self.cell_load(me as u32, f, m)? {
+++                if let Some(x) = self.cell_load(me as u32, *ptr, f, m)? {
++                     return Ok(x);
++                 }
++             }
++@@ -1437,7 +1437,7 @@ impl<'a> Cx<'a> {
++                 // its slot, as a pointer load of it is.
++                 let word = matches!(v, Value::Inst(l) if self.cells.word_loads.contains_key(l));
++                 if let (true, Some(me)) = (word, self.ptr_index(Value::Inst(id))) {
++-                    if let Some(x) = self.cell_load(me as u32, f, m)? {
+++                    if let Some(x) = self.cell_load(me as u32, ptr, f, m)? {
++                         return Ok(x);
++                     }
++                 }
++@@ -2813,7 +2813,7 @@ impl Walk<'_, '_> {
++         }
++         m.charge(map_entry_bytes::<InstId, ()>())?;
++         self.cx.cells.facts.accesses.insert(id);
++-        let slot = Slot::of(f.range);
+++        let slot = self.cx.slot(ptr, f);
++         let cells: Vec<InstId> = roots
++             .iter()
++             .filter_map(|r| match r {
++@@ -2830,13 +2830,14 @@ impl Walk<'_, '_> {
++ 
++     /// Join the classes of the pointers stored into and loaded from each cell slot: a load at an
++     /// exact offset reads the pointers stored there, and an access at an unknown offset meets
++-    /// every slot of its cell; every access of a pool meets every other pool's access, since data
+++    /// every slot of its cell, or of its array; every access of a pool meets every other pool's access, since data
++     /// moves pointers' bytes between pools. A slot copy moves a source slot's pointers to its destination slot,
++     /// so they join that slot's too. The stores and loads that meet this way form the cell's slot
++     /// groups ([`CellFacts::groups`]): one group's loads read the bytes its stores write.
++     fn join_slot_classes(&mut self, m: &mut Meter) -> Result<(), Error> {
++         self.copy_slots(m)?;
++-        self.slots.sort_unstable();
+++        self.slots
+++            .sort_unstable_by_key(|&(a, s, v, id)| (a, s.span(), v, id));
++         let mut groups = SlotGroups::new(&self.cx.cells.facts.accesses, m)?;
++         let len = self.slots.len();
++         let at = |w: &Self, i: usize| w.slots.get(i).copied();
++@@ -2854,19 +2855,20 @@ impl Walk<'_, '_> {
++                 wild |= s == Slot::Any;
++                 j += 1;
++             }
++-            // Each slot's pointers join one class; with a wild access, the whole cell's do. The
+++            // The pointers of slots that meet join one class; with a wild access, the whole cell's do. The
++             // representative is a value, not a constant (a constant only seeds), and values sort
++             // before constants within a slot.
++-            let key = |s: Slot| if wild { Slot::Any } else { s };
++             let mut k = i;
++             while let Some((_, s, _, first)) = at(self, k).filter(|_| k < j) {
++                 m.tick(1)?;
++                 let mut e = k;
++                 let mut rep = None;
+++                let mut end = s.span().1;
++                 while let Some((_, t, v, access)) = at(self, e).filter(|_| e < j) {
++-                    if key(t) != key(s) {
+++                    if !wild && t.span().0 >= end {
++                         break;
++                     }
+++                    end = end.max(t.span().1);
++                     if rep.is_none() && !matches!(v, Value::Const(_)) {
++                         rep = Some(v);
++                     }
++@@ -2937,7 +2939,7 @@ impl Walk<'_, '_> {
++                             continue;
++                         }
++                         let to = match slot {
++-                            Slot::Any => Slot::Any,
+++                            Slot::Any | Slot::In(..) => Slot::Any,
++                             Slot::At(o) => match ends.image(o, len) {
++                                 Some(t) => Slot::At(t),
++                                 None => continue,
++diff --git a/crates/metal2vulkan/src/memory/provenance/cells.rs b/crates/metal2vulkan/src/memory/provenance/cells.rs
++index 0ddee54..79f6c02 100644
++--- a/crates/metal2vulkan/src/memory/provenance/cells.rs
+++++ b/crates/metal2vulkan/src/memory/provenance/cells.rs
++@@ -9,7 +9,9 @@
++ //!
++ //! **Slots.** A pointer access into a cell lands at its exact byte offset ([`Slot::At`]) or, when
++ //! the offset is not a translation-time constant, anywhere ([`Slot::Any`]). A load at `o` reads the
++-//! pointers stored at `o` and at `Any`; a load at `Any` reads every slot of the cell.
+++//! pointers stored at `o` and at `Any`; a load at `Any` reads every slot of the cell. An element of an
+++//! array at a constant offset, indexed at run time, lands inside that array ([`Slot::In`]: Metal
+++//! leaves an index outside it undefined) and meets only the slots there.
++ //!
++ //! **Closure.** The analysis first assumes every alloca forwards, runs the fixpoint, and then
++ //! verifies each alloca against the final facts ([`verify`]). An alloca is **open** (its pointer
++@@ -24,7 +26,8 @@
++ //! passed by value to an inlined function): a pointer inserted into it reaches only the
++ //! extractions of it, which provenance reads as the pointer itself, so its accesses are theirs.
++ //! It is open too when its slots are not disciplined: two pointer slots overlap, one slot is
++-//! accessed as two pointer types, a pointer access at an unknown offset meets any data access, a
+++//! accessed as two pointer types, a pointer access at an unknown offset meets any data access (inside
+++//! its array, when it is an array's element) or a slot of another pointer type there, a
++ //! data access (a load or store of a non-pointer, a memory intrinsic's bytes) overlaps a pointer
++ //! slot, or a data access's bytes are not translation-time constants; unless it is a pool
++ //! (below). And every alloca is open when some
++@@ -111,6 +114,8 @@ use super::{grow, map_entry_bytes, push_working, Cx, Extent, OffsetRange, PtrFac
++ pub(crate) enum Slot {
++     /// At this byte offset from the cell's start.
++     At(i64),
+++    /// Somewhere inside these bytes, `[lo, hi)`: an array's element at a dynamic index.
+++    In(i64, i64),
++     /// Anywhere in the cell.
++     Any,
++ }
++@@ -119,6 +124,24 @@ impl Slot {
++     pub(crate) fn of(range: OffsetRange) -> Slot {
++         range.exact().map_or(Slot::Any, Slot::At)
++     }
+++
+++    /// The bytes `[lo, hi)` the access stays inside.
+++    pub(crate) fn span(self) -> (i64, i64) {
+++        match self {
+++            Slot::At(o) => (o, o.saturating_add(POINTER_BYTES)),
+++            Slot::In(lo, hi) => (lo, hi),
+++            Slot::Any => (i64::MIN, i64::MAX),
+++        }
+++    }
+++
+++    /// Whether accesses at the two slots may meet: at the same exact offset, or, where one is not
+++    /// exact, in any byte.
+++    fn meets(self, o: Slot) -> bool {
+++        match (self, o) {
+++            (Slot::At(a), Slot::At(b)) => a == b,
+++            _ => self.span().0 < o.span().1 && o.span().0 < self.span().1,
+++        }
+++    }
++ }
++ 
++ /// The endpoints of a copy between forwarding cells ([`Cx::copy_endpoints`]).
++@@ -375,11 +398,8 @@ impl Cells {
++             .range((a, i64::MIN, i64::MIN)..=(a, i64::MAX, i64::MAX))
++         {
++             m.tick(1)?;
++-            let meets = match slot {
++-                Slot::Any => true,
++-                Slot::At(o) => lo < o.saturating_add(POINTER_BYTES) && o < hi,
++-            };
++-            if meets {
+++            let (first, end) = slot.span();
+++            if lo < end && first < hi {
++                 return Ok(true);
++             }
++         }
++@@ -394,12 +414,68 @@ impl Cells {
++ }
++ 
++ impl Cx<'_> {
+++    /// Where a pointer access through `ptr`, whose fact is `f`, lands. An element at a dynamic index
+++    /// of arrays at a constant offset from the root lands inside their extent, since Metal leaves an
+++    /// index outside an array undefined.
+++    pub(super) fn slot(&self, ptr: Value, f: PtrFact) -> Slot {
+++        match Slot::of(f.range) {
+++            Slot::Any => self
+++                .element_reach(ptr)
+++                .map_or(Slot::Any, |(lo, hi)| Slot::In(lo, hi)),
+++            s => s,
+++        }
+++    }
+++
+++    /// The extent `[lo, hi)` of the arrays that the `getelementptr` `ptr` indexes, `None` when it is
+++    /// not known.
+++    fn element_reach(&self, ptr: Value) -> Option<(i64, i64)> {
+++        let Value::Inst(id) = ptr else { return None };
+++        let body = self.e.module.func(self.e.func)?.body.as_ref()?;
+++        let InstKind::Gep {
+++            src_ty,
+++            base,
+++            indices,
+++            ..
+++        } = &body.insts.get(id)?.kind
+++        else {
+++            return None;
+++        };
+++        let mut lo = self.facts.get(self.ptr_index(*base)?)?.range.exact()?;
+++        let mut hi = lo;
+++        let mut cur = *src_ty;
+++        for (n, &i) in indices.iter().enumerate() {
+++            let k = self.const_index(i);
+++            let (scale, last) = match self.e.module.types().get(cur) {
+++                _ if n == 0 => (self.layouts.alloc_size(cur)?, k?),
+++                Some(Type::Struct { fields, .. }) => {
+++                    let k = usize::try_from(k?).ok()?;
+++                    let off = self.layouts.field_offsets(cur)?.get(k).copied()?;
+++                    cur = *fields.get(k)?;
+++                    (off, 1)
+++                }
+++                Some(Type::Array { elem, len }) => {
+++                    cur = *elem;
+++                    let last = i64::try_from(len.checked_sub(1)?).ok()?;
+++                    (self.layouts.alloc_size(cur)?, k.unwrap_or(last))
+++                }
+++                _ => return None,
+++            };
+++            let term = i64::try_from(scale).ok()?.checked_mul(last)?;
+++            hi = hi.checked_add(term)?;
+++            if k.is_some() {
+++                lo = lo.checked_add(term)?;
+++            }
+++        }
+++        Some((lo, hi.checked_add(POINTER_BYTES)?))
+++    }
+++
++     /// The fact of the pointer that load `id` (pointer index `me`) reads through a pointer with
++     /// fact `f`, when `f` addresses only forwarding cells: the join of the pointers stored at the
++     /// slots it reads. `None` for any other load.
++     pub(super) fn cell_load(
++         &mut self,
++         me: u32,
+++        ptr: Value,
++         f: PtrFact,
++         m: &mut Meter,
++     ) -> Result<Option<PtrFact>, Error> {
++@@ -414,7 +490,7 @@ impl Cx<'_> {
++                 _ => None,
++             })
++             .collect();
++-        let slot = Slot::of(f.range);
+++        let slot = self.slot(ptr, f);
++         let mut out = PtrFact::BOTTOM;
++         let mut zeroed = false;
++         for a in cells {
++@@ -427,7 +503,7 @@ impl Cx<'_> {
++             let all = (a, Slot::At(i64::MIN))..=(a, Slot::Any);
++             for (&(_, s), x) in self.cells.contents.range(all) {
++                 m.tick(1)?;
++-                if pooled || slot == Slot::Any || s == Slot::Any || s == slot {
+++                if pooled || slot.meets(s) {
++                     out = PtrFact {
++                         roots: self.sets.join(out.roots, x.roots, m)?,
++                         range: out.range.join(x.range),
++@@ -481,7 +557,7 @@ impl Cx<'_> {
++                     _ => None,
++                 })
++                 .collect();
++-            let slot = Slot::of(pf.range);
+++            let slot = self.slot(ptr, pf);
++             for a in cells {
++                 // A pool keeps its pointers whatever their slots.
++                 let slot = if self.cells.facts.pooled.contains(&a) {
++@@ -726,7 +802,8 @@ impl Cx<'_> {
++             for (&(_, slot), x) in self.cells.contents.range(all) {
++                 m.tick(1)?;
++                 let to = match slot {
++-                    Slot::Any => Slot::Any,
+++                    // A copy of a cell with one opens it (`copy_disciplined`).
+++                    Slot::Any | Slot::In(..) => Slot::Any,
++                     Slot::At(o) => match ends.image(o, len) {
++                         Some(t) => Slot::At(t),
++                         None => continue,
++@@ -797,6 +874,9 @@ struct Use {
++     /// Some pointer access at an unknown offset is not proven to lie at a multiple of the
++     /// pointer's size.
++     wild_unaligned: bool,
+++    /// The bytes `[lo, hi)` that every pointer access at an unknown offset stays inside; `None`
+++    /// when one may land anywhere.
+++    wild_reach: Option<(i64, i64)>,
++     /// The bytes of each data access, `[lo, hi)`, ordered, each once.
++     data: BTreeSet<(i64, i64)>,
++     /// Some data access has bytes that are not translation-time constants.
++@@ -1845,9 +1925,16 @@ fn disciplined(u: &Use, m: &mut Meter) -> Result<bool, Error> {
++         return Ok(false);
++     }
++     if let Some(w) = u.wild {
++-        if !u.data.is_empty() || u.data_unknown {
+++        if u.data_unknown {
++             return Ok(false);
++         }
+++        let (first, end) = u.wild_reach.unwrap_or((i64::MIN, i64::MAX));
+++        for &(lo, hi) in &u.data {
+++            m.tick(1)?;
+++            if (lo < end && hi > first) || !clear_of_slots(u, lo, hi) {
+++                return Ok(false);
+++            }
+++        }
++         // A zero fill beside them covers whole slots: every access at an unknown offset lies at
++         // a multiple of the pointer's size, and so does each end of every fill.
++         let whole = |&(lo, hi): &(i64, i64)| {
++@@ -1856,11 +1943,17 @@ fn disciplined(u: &Use, m: &mut Meter) -> Result<bool, Error> {
++         if !u.zero.is_empty() && (u.wild_unaligned || !u.zero.iter().all(whole)) {
++             return Ok(false);
++         }
++-        for t in u.slots.values() {
+++        let mut last: Option<i64> = None;
+++        for (&o, t) in &u.slots {
++             m.tick(1)?;
++-            if *t != w {
+++            let after = o.saturating_add(POINTER_BYTES);
+++            let inside = o >= first && after <= end;
+++            let outside = after <= first || o >= end;
+++            let apart = last.is_none_or(|l| o.saturating_sub(l) >= POINTER_BYTES);
+++            if !(inside && *t == w || outside && apart) {
++                 return Ok(false);
++             }
+++            last = Some(o);
++         }
++         return fills_cover_slots(u, m);
++     }
++@@ -1946,6 +2039,7 @@ fn note_access(
++         *aliased = true;
++     }
++     let pointer = cx.space_of(ty).is_some();
+++    let slot = cx.slot(ptr, f);
++     let size = cx.layouts.store_size(ty);
++     // A pointer moved through an address that does not forward is lost to every cell it reaches.
++     let lost = pointer && !cx.cells.facts.forwards(&roots);
++@@ -1962,7 +2056,7 @@ fn note_access(
++                 u.open = true;
++                 continue;
++             }
++-            match Slot::of(f.range) {
+++            match slot {
++                 Slot::At(o) => {
++                     if !u.slots.contains_key(&o) {
++                         m.charge(map_entry_bytes::<i64, TypeId>())?;
++@@ -1971,7 +2065,13 @@ fn note_access(
++                         u.open = true;
++                     }
++                 }
++-                Slot::Any => {
+++                wild => {
+++                    let reach = matches!(wild, Slot::In(..)).then(|| wild.span());
+++                    u.wild_reach = match (u.wild, u.wild_reach, reach) {
+++                        (None, _, r) => r,
+++                        (_, Some(a), Some(b)) => Some((a.0.min(b.0), a.1.max(b.1))),
+++                        _ => None,
+++                    };
++                     if u.wild.replace(ty).is_some_and(|t| t != ty) {
++                         u.open = true;
++                     }

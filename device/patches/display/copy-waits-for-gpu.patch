@@ -1,0 +1,18 @@
+Wait for the GPU before the CPU copies a frame. The fence timer existed only with direct DPU scanout, so without it a swap was copied while
+the GPU was still drawing it: the screen flickered with half-drawn frames.
+
+--- a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
++++ b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+@@ -1221,3 +1221,7 @@
+         if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary) {
++            if(IOWorkLoop *loop=getWorkLoop()) {
++                fenceTimer=IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired);
++                if(fenceTimer && loop->addEventSource(fenceTimer)!=kIOReturnSuccess)OSSafeReleaseNULL(fenceTimer);
++            }
+             publishOneLayer();removeProperty("IOMFBDisableFlip");return;
+         }
+@@ -3087,3 +3091,3 @@
+-        if(!nativeFull && directOn && fenceTimer && !latchRequest) {
++        if((!nativeFull || !directOn) && fenceTimer && !latchRequest) {
+             if(!gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}
+         }

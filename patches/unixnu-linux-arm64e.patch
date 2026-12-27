@@ -1,0 +1,115 @@
+diff --git a/scripts/build-xnu-4k-baseline.sh b/scripts/build-xnu-4k-baseline.sh
+index e183de2..b537998 100755
+--- a/scripts/build-xnu-4k-baseline.sh
++++ b/scripts/build-xnu-4k-baseline.sh
+@@ -864,6 +864,13 @@ make -C .cache/xnu-work "${XNU_BUILD_TARGET:-build}" SDKROOT="${XNU_SDKROOT:-iph
+   BUILD_LTO=0 BOUND_CHECKS=0 ${XNU_UBSAN_MINIMAL_RUNTIME:+UBSAN_MINIMAL_RUNTIME="$XNU_UBSAN_MINIMAL_RUNTIME"} BUILD_WERROR="${XNU_BUILD_WERROR:-0}" MAKEJOBS=-j"${JOBS:-4}" \
+   CFLAGS_EXTRA="$EXTRA_CFLAGS" "${EXTRA_MAKE_ARGS[@]}" ${XNU_HOST_MAKE_ARGS[@]+"${XNU_HOST_MAKE_ARGS[@]}"} \
+   OBJROOT="$ROOT/build/xnu/ios-obj" SYMROOT="$ROOT/build/xnu/ios-sym" DSTROOT="$ROOT/build/xnu/ios-dst"
++if [ "$(uname -s)" = Linux ] && [ "$XNU_ARCH_STRING" = arm64e ]; then
++  # Apple clang -mkernel marks objects with the kernel pointer authentication ABI (cpusubtype 0xc0000002), upstream
++  # clang with the user one (0x80000002). The signing is the same; a kernel collection needs the kernel mark.
++  for KERNEL in "$ROOT"/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped{,.noctf}; do
++    printf '\300' | dd of="$KERNEL" bs=1 seek=11 conv=notrunc status=none
++  done
++fi
+ if [ "${XNU_SOURCE_CORECRYPTO14:-0}" = 1 ] && [ "$CRYPTO_BOOTSTRAP_MODE" = source ]; then
+   python3 scripts/seal-source-crypto-kernel.py \
+     build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped
+diff --git a/scripts/linux/prepare-xnu.py b/scripts/linux/prepare-xnu.py
+index efef7a6..00ba5fc 100755
+--- a/scripts/linux/prepare-xnu.py
++++ b/scripts/linux/prepare-xnu.py
+@@ -13,6 +13,9 @@ import shutil
+ import subprocess
+ import sys
+ 
++sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
++from kernel_target import ARCH, TRIPLE
++
+ HERE = Path(__file__).resolve().parent
+ ROOT = HERE.parents[1]
+ XNU = ROOT / '.cache/xnu-work'
+@@ -120,7 +123,7 @@ def build_cc_kext():
+     objects.mkdir(parents=True, exist_ok=True)
+     out.parent.mkdir(parents=True, exist_ok=True)
+     for name in PROFILE_SOURCES:
+-        subprocess.run(['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-arch', 'arm64', '-isysroot', FAKEROOT,
++        subprocess.run(['xcrun', 'clang', '-target', TRIPLE, '-arch', ARCH, '-isysroot', FAKEROOT,
+                         '-mkernel', '-DKERNEL_USE', '-O3', '-fPIC', '-w',
+                         '-I', rt / 'include', '-I', FAKEROOT / 'System/Library/Frameworks/Kernel.framework/Headers',
+                         '-idirafter', src / 'Libc/include', '-idirafter', XNU / 'libsyscall/wrappers',
+diff --git a/scripts/unixnu/kernel.py b/scripts/unixnu/kernel.py
+index 43e7a3d..aded38a 100644
+--- a/scripts/unixnu/kernel.py
++++ b/scripts/unixnu/kernel.py
+@@ -99,8 +99,10 @@ def toolchain_path(path=None):
+ def linux_env(ctx):
+     """Environment of the kernel step on a Linux host, with the toolchain of scripts/linux/setup-toolchain.py.
+ 
+-    The xcrun shim answers every --sdk query with the fakeroot this build makes. The target is plain arm64 for
+-    iOS 17, so the clang wrapper adds only the flag that keeps C++ static destructors in __mod_term_func.
++    The xcrun shim answers every --sdk query with the fakeroot this build makes. The target follows
++    the arch and OS profiles. For plain arm64 the clang wrapper adds only the flag that keeps C++ static destructors
++    in __mod_term_func; for arm64e it also selects the function pointer signing and predefines the
++    architecture macros Apple clang uses for that target without -mcpu (ARMv8.3, so no DIT).
+     CCC_OVERRIDE_OPTIONS (read by the clang driver itself, so also by the archive builders that replay xnu's
+     compile records) turns off two warnings that upstream clang has and Apple clang does not; the builders compile
+     with -Werror.
+@@ -112,13 +114,18 @@ def linux_env(ctx):
+         if not path.exists():
+             raise Error(f'{path} missing; run "sudo scripts/linux/setup-toolchain.py {toolchain}"')
+     fakeroot = ctx.tree / '.cache/fakeroot'
++    versions = version_env({}, ctx)
++    arch, ios = versions.get('UNIXNU_XNU_ARCH', 'arm64'), versions.get('UNIXNU_IOS_VERSION', '17.0')
++    flags = '-mllvm -disable-atexit-based-global-dtor-lowering'
++    if arch == 'arm64e':
++        flags += ' -fptrauth-function-pointer-type-discrimination -Xclang -fptrauth-block-descriptor-pointers -D__ARM_ARCH_8_2__=1 -D__ARM_ARCH_8_3__=1'
+     return {'PATH': os.pathsep.join([str(clt / 'bin'), str(toolchain / 'bin'), os.environ.get('PATH', '')]),
+             'LC_ALL': 'C', 'CLT_PREFIX': str(clt), 'XCTOOLCHAIN_PREFIX': str(xctoolchain),
+             'XNU_TOOLCHAIN_BIN': f'{clt / "bin"} {xctoolchain / "bin"}',
+-            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': '17.0',
++            'UNIXNU_SDKROOT': str(fakeroot), 'UNIXNU_SDK_VERSION': ios,
+             'UNIXNU_PLATFORM_PATH': str(fakeroot / 'Platforms/iPhoneOS.platform'),
+-            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': 'arm64-apple-ios17.0',
+-            'CROSS_EXTRA_FLAGS': '-mllvm -disable-atexit-based-global-dtor-lowering',
++            'CROSS_CLANG': str(toolchain / 'llvm/bin/clang'), 'DARWIN_TRIPLE': f'{arch}-apple-ios{ios}',
++            'CROSS_EXTRA_FLAGS': flags,
+             'CCC_OVERRIDE_OPTIONS': '# +-Wno-missing-designated-field-initializers +-Wno-unused-but-set-global'}
+ 
+ 
+diff --git a/scripts/unixnu/payload.py b/scripts/unixnu/payload.py
+index d0431bc..00c43a0 100644
+--- a/scripts/unixnu/payload.py
++++ b/scripts/unixnu/payload.py
+@@ -64,7 +64,7 @@ def check_data_input(ctx, data):
+         selected = ctx.device / 'configs' / ctx.config_name
+         if selected.is_file():
+             config = parse_config(selected.read_text())
+-    if config.get('XNU_OWNER_DATA_MOUNT'):
++    if config.get('XNU_OWNER_DATA_MOUNT') and not ctx.board['payload'].get('data_on_disk'):
+         raise Error('CONFIG_XNU_OWNER_DATA_MOUNT requires --data-ramdisk FILE (or [build] data_ramdisk); '
+                     'persistent Data still needs its original seed to publish the volume')
+ 
+@@ -260,6 +260,8 @@ def build(ctx, kernel=None):
+     if theme not in ('default', 'oc-like'):
+         raise Error(f'boot_menu_theme must be default or oc-like, got {theme!r}')
+     ui_block = f'[ui]\ntheme = "{theme}"\n' if theme != 'default' else ''
++    if spec.get("boot_menu") is False:
++        ui_block = "[ui]\nconsole = \"none\"\n"
+     initrd = 'initrd = "Payloads/scratch-data.img"\n' if data else ''
+     loader = '' if spec.get('loader', 'firmware') == 'firmware' else '[[driver]]\npath = "Payloads/DarwinBoot.efi"\n'
+     config = (f'version = 1\n[boot]\ntimeout = {spec.get("timeout", 3)}\ndefault = "xnu"\n{ui_block}[kits]\nautoload = false\n{loader}'
+diff --git a/scripts/unixnu/cli.py b/scripts/unixnu/cli.py
+index 721605a..cdef1f6 100644
+--- a/scripts/unixnu/cli.py
++++ b/scripts/unixnu/cli.py
+@@ -102,7 +102,7 @@ def need_uefi(ctx):
+     return uefi
+ 
+ 
+-REFERENCES = {'kernel': ('xnu', 'libplatform', 'libdispatch', 'AvailabilityVersions', 'libpthread', 'corecrypto-2023', 'IOStorageFamily', 'IOHIDFamily'), 'package': ('edk2',), 'firmware': ('edk2',)}
++REFERENCES = {'kernel': ('xnu', 'libplatform', 'libdispatch', 'AvailabilityVersions', 'libpthread', 'corecrypto-2023', 'IOStorageFamily', 'IOHIDFamily', 'IONetworkingFamily'), 'package': ('edk2',), 'firmware': ('edk2',)}
+ 
+ 
+ def prepare(ctx, steps=()):

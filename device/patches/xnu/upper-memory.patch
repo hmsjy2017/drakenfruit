@@ -1,0 +1,303 @@
+Memory above the managed span joins the memory outside it: the loader's runs that start past the span's end (a second DRAM bank) get
+addresses, per-page table entries and page numbers in the radix tree right behind those of the memory below the span. Both parts
+together keep the 4 GiB limit on the aperture's addresses.
+
+--- a/osfmk/arm/pmap/pmap_data.h
++++ b/osfmk/arm/pmap/pmap_data.h
+@@ -70,6 +70,8 @@
+  * follow those of the span, from index vm_outside_first_index.
+  */
+ extern pmap_paddr_t vm_outside_first_phys, vm_outside_last_phys;
++/* The part above the span; its entries follow those of the part below. No such part: all ones. */
++extern pmap_paddr_t arm_vm_upper_base, arm_vm_upper_end;
+ extern unsigned int vm_outside_first_index;
+ extern uint64_t *vm_outside_valid;
+ 
+@@ -85,13 +87,22 @@
+ static inline bool
+ pa_valid(pmap_paddr_t pa)
+ {
++	pmap_paddr_t offset;
+ 	if (__probable(pa >= vm_first_phys)) {
+-		return pa < vm_last_phys;
++		if (__probable(pa < vm_last_phys)) {
++			return true;
++		}
++		if ((pa < arm_vm_upper_base) || (pa >= arm_vm_upper_end)) {
++			return false;
++		}
++		offset = pa - arm_vm_upper_base + (vm_outside_last_phys - vm_outside_first_phys);
++	} else {
++		if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
++			return false;
++		}
++		offset = pa - vm_outside_first_phys;
+ 	}
+-	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
+-		return false;
+-	}
+-	const unsigned int page = (unsigned int)atop(pa - vm_outside_first_phys);
++	const unsigned int page = (unsigned int)atop(offset);
+ 	return (os_atomic_load(&vm_outside_valid[page / 64], relaxed) >> (page % 64)) & 1;
+ }
+ 
+@@ -117,6 +128,9 @@
+ pa_index(pmap_paddr_t pa)
+ {
+ 	if (__probable(pa >= vm_first_phys)) {
++		if (__improbable(pa >= arm_vm_upper_base)) {
++			return vm_outside_first_index + (unsigned int)atop(pa - arm_vm_upper_base + (vm_outside_last_phys - vm_outside_first_phys));
++		}
+ 		return (unsigned int)atop(pa - vm_first_phys);
+ 	}
+ 	return vm_outside_first_index + (unsigned int)atop(pa - vm_outside_first_phys);
+@@ -133,7 +147,9 @@
+ 	if (__probable(pai < vm_outside_first_index)) {
+ 		return vm_first_phys + ((pmap_paddr_t)pai << PAGE_SHIFT);
+ 	}
+-	return vm_outside_first_phys + ((pmap_paddr_t)(pai - vm_outside_first_index) << PAGE_SHIFT);
++	const pmap_paddr_t offset = (pmap_paddr_t)(pai - vm_outside_first_index) << PAGE_SHIFT;
++	const pmap_paddr_t below = vm_outside_last_phys - vm_outside_first_phys;
++	return offset < below ? vm_outside_first_phys + offset : arm_vm_upper_base + (offset - below);
+ }
+ 
+ /* See the definition of pv_head_table for more information. */
+--- a/osfmk/arm/pmap/pmap_data.c
++++ b/osfmk/arm/pmap/pmap_data.c
+@@ -636,7 +636,7 @@
+ 
+ 	/* Number of VM pages that span all of kernel-managed memory, then those of the memory outside the span. */
+ 	extern pmap_paddr_t arm_vm_outside_base, arm_vm_outside_end;
+-	const unsigned int outside_pages = (unsigned int)atop(arm_vm_outside_end - arm_vm_outside_base);
++	const unsigned int outside_pages = (unsigned int)atop(arm_vm_outside_end - arm_vm_outside_base + (arm_vm_upper_end - arm_vm_upper_base));
+ 	unsigned int npages = (unsigned int)atop(mem_size) + outside_pages;
+ 	const vm_size_t outside_valid_size = ((outside_pages + 63) / 64) * sizeof(uint64_t);
+ 
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2915,7 +2915,7 @@
+ 	 *	pmap_expand().
+ 	 */
+ 	/* A page's offset in the object is its index in the per-page tables: the span's pages, then those outside it. */
+-	_vm_object_allocate(mem_size + (vm_outside_last_phys - vm_outside_first_phys), pmap_object, VM_MAP_SERIAL_SPECIAL);
++	_vm_object_allocate(mem_size + (vm_outside_last_phys - vm_outside_first_phys) + (arm_vm_upper_end - arm_vm_upper_base), pmap_object, VM_MAP_SERIAL_SPECIAL);
+ 	pmap_object->copy_strategy = MEMORY_OBJECT_COPY_NONE;
+ 
+ 	/*
+@@ -7910,6 +7910,12 @@
+ pmap_has_managed_page(ppnum_t first, ppnum_t last)
+ {
+ 	if (ptoa(first) >= vm_last_phys) {
++		/* Likewise above the span. */
++		for (ppnum_t pn = MAX(first, (ppnum_t)atop(arm_vm_upper_base)); pn <= last && ptoa(pn) < arm_vm_upper_end; pn++) {
++			if (pa_valid(ptoa(pn))) {
++				return TRUE;
++			}
++		}
+ 		return FALSE;
+ 	}
+ 	if (ptoa(last) < vm_first_phys) {
+@@ -7938,10 +7944,10 @@
+ {
+ 	const pmap_paddr_t pa = ptoa(pn);
+ 
+-	if ((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) {
++	if (((pa < vm_outside_first_phys) || (pa >= vm_outside_last_phys)) && ((pa < arm_vm_upper_base) || (pa >= arm_vm_upper_end))) {
+ 		return KERN_INVALID_ARGUMENT;
+ 	}
+-	const unsigned int page = (unsigned int)atop(pa - vm_outside_first_phys);
++	const unsigned int page = pa_index(pa) - vm_outside_first_index;
+ 	const uint64_t bit = 1ULL << (page % 64);
+ 	if (os_atomic_load(&vm_outside_valid[page / 64], relaxed) & bit) {
+ 		return KERN_ALREADY_IN_SET;
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -396,6 +396,8 @@
+ #define ARM_VM_OUTSIDE_RANGES 64
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_base;
+ SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_outside_end;
++SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_upper_base = ~(pmap_paddr_t)0;	/* memory above the span */
++SECURITY_READ_ONLY_LATE(pmap_paddr_t)                   arm_vm_upper_end = ~(pmap_paddr_t)0;
+ SECURITY_READ_ONLY_LATE(vm_map_address_t)               arm_vm_outside_va;
+ SECURITY_READ_ONLY_LATE(vm_map_address_t)               arm_vm_outside_va_end;
+ SECURITY_READ_ONLY_LATE(static arm_vm_excluded_range_t) arm_vm_outside_table[ARM_VM_OUTSIDE_RANGES];
+@@ -421,7 +423,7 @@
+ #if HAS_MTE
+ #define PTOV_TABLE_SIZE 9
+ #else /* HAS_MTE */
+-#define PTOV_TABLE_SIZE 8
++#define PTOV_TABLE_SIZE 9
+ #endif /* HAS_MTE */
+ 
+ SECURITY_READ_ONLY_LATE(static ptov_table_entry)        ptov_table[PTOV_TABLE_SIZE];
+@@ -656,8 +658,8 @@
+ }
+ 
+ /*
+- * Read the loader's runs of free memory outside the span. Only memory below the span and inside the DRAM the
+- * device tree names counts: the page numbers of such pages lie between pmap_first_pnum and the page array.
++ * Read the loader's runs of free memory outside the span. Memory above it counts whole; below it only what is
++ * inside the DRAM the device tree names: the page numbers of such pages lie between pmap_first_pnum and the page array.
+  */
+ static void
+ arm_vm_outside_init(void)
+@@ -667,7 +669,8 @@
+ 	unsigned int pairs_size, reserved_size = 0;
+ 	uint32_t wanted = 1;
+ 	uint64_t base, end;
+-	pmap_paddr_t low = ~(pmap_paddr_t)0, high = 0;
++	pmap_paddr_t low = ~(pmap_paddr_t)0, high = 0, upper_low = ~(pmap_paddr_t)0, upper_high = 0;
++	const pmap_paddr_t above = (gPhysBase + real_phys_size + ARM_TT_TWIG_OFFMASK) & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
+ 
+ 	PE_parse_boot_argn("memory-outside", &wanted, sizeof(wanted));
+ 	if (!wanted || SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+@@ -679,12 +682,17 @@
+ 		reserved_size = 0;
+ 	}
+ 	for (unsigned int i = 0; arm_vm_outside_pair(pairs, pairs_size, i, &base, &end); i++) {
+-		if (end <= base || base < gDramBase || end > gPhysBase || end - gDramBase > gDramSize) {
++		if (end <= base || base < gDramBase || (base < above && (end > gPhysBase || end - gDramBase > gDramSize))) {
+ 			continue;
+ 		}
+ 		arm_vm_outside_add(base, end, reserved, reserved_size, 0);
+ 	}
+ 	for (unsigned int i = 0; i < arm_vm_outside_count; i++) {
++		if (arm_vm_outside_table[i].base >= above) {
++			upper_low = MIN(upper_low, arm_vm_outside_table[i].base);
++			upper_high = MAX(upper_high, arm_vm_outside_table[i].end);
++			continue;
++		}
+ 		low = MIN(low, arm_vm_outside_table[i].base);
+ 		high = MAX(high, arm_vm_outside_table[i].end);
+ 	}
+@@ -697,12 +705,19 @@
+ 		high = gPhysBase & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
+ 	}
+ 	/* The aperture's addresses for the span come out of the kernel's address space: no more than 4 GiB of it. */
+-	if (high <= low || high - low > ((pmap_paddr_t)4 << 30)) {
++	upper_low &= ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++	upper_high = (upper_high + ARM_TT_TWIG_OFFMASK) & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
++	if (upper_high == 0) {
++		upper_high = upper_low = ~(pmap_paddr_t)0;
++	}
++	if (high <= low || high - low + (upper_high - upper_low) > ((pmap_paddr_t)4 << 30)) {
+ 		arm_vm_outside_count = 0;
+ 		return;
+ 	}
+ 	arm_vm_outside_base = low;
+ 	arm_vm_outside_end = high;
++	arm_vm_upper_base = upper_low;
++	arm_vm_upper_end = upper_high;
+ }
+ 
+ /* The runs of memory outside the span, in the order the loader listed them; false past the last. */
+@@ -2010,6 +2025,15 @@
+ 		temp_ptov_table[ptov_index].va = arm_vm_outside_va;
+ 		temp_ptov_table[ptov_index].len = arm_vm_outside_end - arm_vm_outside_base;
+ 		++ptov_index;
++		if (arm_vm_upper_end != arm_vm_upper_base) {
++			if (__improbable(ptov_index >= PTOV_TABLE_SIZE)) {
++				panic("%s: PTOV table limit exceeded by the memory above the span", __func__);
++			}
++			temp_ptov_table[ptov_index].pa = arm_vm_upper_base;
++			temp_ptov_table[ptov_index].va = arm_vm_outside_va + (arm_vm_outside_end - arm_vm_outside_base);
++			temp_ptov_table[ptov_index].len = arm_vm_upper_end - arm_vm_upper_base;
++			++ptov_index;
++		}
+ 	}
+ 
+ 	// Sort in descending order of segment length.  LUT traversal is linear, so largest (most likely used)
+@@ -2267,7 +2291,7 @@
+ 		 * On 16 KiB pages an L1 entry spans 64 GiB (exceeding the kernel VA budget below the static region),
+ 		 * so align to 32 MiB twig boundaries instead.
+ 		 */
+-		const vm_map_size_t length = arm_vm_outside_end - arm_vm_outside_base;
++		const vm_map_size_t length = arm_vm_outside_end - arm_vm_outside_base + (arm_vm_upper_end - arm_vm_upper_base);
+ #if __ARM_16K_PG__
+ 		const vm_map_address_t under = (gVirtBase & ~((vm_map_address_t)ARM_TT_TWIG_OFFMASK)) - ((vm_map_address_t)4 << 30);
+ 		arm_vm_outside_va = under - ROUND_TWIG(length);
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -2943,6 +2943,22 @@
+ 	vm_page_radix_ptr_t     vmpr_array[VM_PAGE_RADIX_FANOUT];
+ } *vm_page_radix_node_t;
+ 
++/* Memory above the page array (arm_vm_init.c) takes the indices behind those of the pages before the array. */
++extern pmap_paddr_t arm_vm_upper_base, arm_vm_upper_end;
++
++static uint32_t
++vm_pages_radix_max_index(void)
++{
++	return vm_pages_first_pnum - pmap_first_pnum + (uint32_t)atop(arm_vm_upper_end - arm_vm_upper_base);
++}
++
++static uint32_t
++vm_pages_radix_index(ppnum_t pnum)
++{
++	return pnum < vm_pages_first_pnum ? pnum - pmap_first_pnum :
++	       vm_pages_first_pnum - pmap_first_pnum + (pnum - (ppnum_t)atop(arm_vm_upper_base));
++}
++
+ static LCK_GRP_DECLARE(vm_pages_radix_lock_grp, "VM pages radix");
+ static LCK_MTX_DECLARE(vm_pages_radix_lock, &vm_pages_radix_lock_grp);
+ 
+@@ -2983,7 +2999,7 @@
+ static vm_page_radix_node_t
+ vm_pages_radix_init_root(uint32_t *levelp)
+ {
+-	uint32_t max_index = vm_pages_first_pnum - pmap_first_pnum - 1;
++	uint32_t max_index = vm_pages_radix_max_index() - 1;
+ 	vm_page_radix_node_t root;
+ 	uint32_t level;
+ 	vm_size_t size;
+@@ -3054,7 +3070,7 @@
+ vm_page_t
+ vm_pages_radix_next(uint32_t *cursor, ppnum_t *pnum)
+ {
+-	const uint32_t max_index = vm_pages_first_pnum - pmap_first_pnum;
++	const uint32_t max_index = vm_pages_radix_max_index();
+ 	vm_page_radix_node_t node;
+ 	uint32_t level, index;
+ 
+@@ -3083,7 +3099,8 @@
+ 		} else {
+ 			*cursor = index + 1;
+ 			if (pnum) {
+-				*pnum = pmap_first_pnum + index;
++				const uint32_t below = vm_pages_first_pnum - pmap_first_pnum;
++				*pnum = index < below ? pmap_first_pnum + index : (ppnum_t)atop(arm_vm_upper_base) + (index - below);
+ 			}
+ 			return (vm_page_t)VM_PAGE_UNPACK_PTR(ptr);
+ 		}
+@@ -3132,7 +3149,7 @@
+ 	uint32_t level, index;
+ 
+ 	assert(!vm_page_in_array(page));
+-	index = pnum - pmap_first_pnum;
++	index = vm_pages_radix_index(pnum);
+ 
+ 	lck_mtx_lock(&vm_pages_radix_lock);
+ 
+@@ -3182,7 +3199,7 @@
+ 		vm_page_for_ppnum_panic(pnum);
+ 	}
+ 
+-	if (pnum >= vm_pages_first_pnum + vm_pages_count) {
++	if (pnum >= vm_pages_first_pnum + vm_pages_count && (ptoa(pnum) < arm_vm_upper_base || ptoa(pnum) >= arm_vm_upper_end)) {
+ 		/*
+ 		 * We could receive requests for pages which are beyond the xnu's managed space. (eg: ECC errors)
+ 		 * These need to be handled gracefully, so we return VM_PAGE_NULL here.
+@@ -3190,11 +3207,11 @@
+ 		return VM_PAGE_NULL;
+ 	}
+ 
+-	if (__probable(pnum >= vm_pages_first_pnum)) {
++	if (__probable(pnum >= vm_pages_first_pnum && pnum < vm_pages_first_pnum + vm_pages_count)) {
+ 		return vm_page_get(pnum - vm_pages_first_pnum);
+ 	}
+ 
+-	index = pnum - pmap_first_pnum;
++	index = vm_pages_radix_index(pnum);
+ 	node  = vm_pages_radix_load_root(&level);
+ 
+ 	for (; node && level > 0; level--) {

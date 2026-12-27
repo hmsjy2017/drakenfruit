@@ -1,0 +1,66 @@
+crash-log=1: print signal, exit reason and user backtrace of dying processes.
+
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2047,4 +2047,31 @@
+ }
+ 
++/* crash-log=1: without ReportCrash the console is the only place to learn why a process died. */
++static TUNABLE(bool, crash_log, "crash-log", false);
++
++extern void task_crash_log_images(task_t task);
++
++static void
++crash_log_exit(proc_t p, int rv)
++{
++	uintptr_t bt[24];
++	struct backtrace_user_info info = BTUINFO_INIT;
++	unsigned int count;
++
++	if (p != current_proc() || WTERMSIG(rv) == 0 || WTERMSIG(rv) == SIGTERM || WTERMSIG(rv) == SIGKILL) {
++		if (p->p_exit_reason == OS_REASON_NULL) {
++			return;
++		}
++	}
++	printf("crash-log: %s[%d] signal %d reason %d/0x%llx %s\n", proc_best_name(p), proc_getpid(p), WTERMSIG(rv),
++	    p->p_exit_reason ? p->p_exit_reason->osr_namespace : 0, p->p_exit_reason ? p->p_exit_reason->osr_code : 0,
++	    p->p_exit_reason ? exit_reason_get_string_desc(p->p_exit_reason) : "");
++	task_crash_log_images(proc_task(p));
++	count = p == current_proc() ? backtrace_user(bt, 24, NULL, &info) : 0;
++	for (unsigned int i = 0; i < count; i++) {
++		printf("crash-log: %u 0x%lx\n", i, bt[i]);
++	}
++}
++
+ void
+ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
+@@ -2067,4 +2094,8 @@
+ 	    p->p_exit_reason ? p->p_exit_reason->osr_code : 0);
+ 
++	if (crash_log) {
++		crash_log_exit(p, rv);
++	}
++
+ 	if (p->p_crash_behavior != 0 || p == initproc) {
+ 		proc_handle_critical_exit(p, rv);
+diff --git a/osfmk/kern/task.c b/osfmk/kern/task.c
+--- a/osfmk/kern/task.c
++++ b/osfmk/kern/task.c
+@@ -10892,2 +10892,16 @@
+ 	task_unlock(task);
+ }
++
++extern void task_crash_log_images(task_t task);
++
++/* Load addresses for the crash-log backtrace in bsd/kern/kern_exit.c. */
++void
++task_crash_log_images(task_t task)
++{
++	vm_shared_region_t region = vm_shared_region_get(task);
++
++	printf("crash-log: image 0x%llx cache slide 0x%x\n", task->mach_header_vm_address, region ? region->sr_slide : 0);
++	if (region) {
++		vm_shared_region_deallocate(region);
++	}
++}

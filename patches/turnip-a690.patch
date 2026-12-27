@@ -1,0 +1,32 @@
+diff --git a/patches/mesa/dragon-a690.patch b/patches/mesa/dragon-a690.patch
+new file mode 100644
+index 0000000..f8358d7
+--- /dev/null
++++ b/patches/mesa/dragon-a690.patch
+@@ -0,0 +1,12 @@
++diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
++index f74587c..889aeb9 100644
++--- a/src/freedreno/common/freedreno_devices.py
+++++ b/src/freedreno/common/freedreno_devices.py
++@@ -230,6 +230,7 @@ a6xx_gen4 = GPUProps(
++         has_z24uint_s8uint = True,
++         tess_use_shared = True,
++         storage_16bit = True,
+++        storage_8bit = True,
++         has_tex_filter_cubic = True,
++         has_separate_chroma_filter = True,
++         has_sample_locations = True,
+diff --git a/scripts/data/adreno-compiler-inputs.json b/scripts/data/adreno-compiler-inputs.json
+index f7df52f..359d453 100644
+--- a/scripts/data/adreno-compiler-inputs.json
++++ b/scripts/data/adreno-compiler-inputs.json
+@@ -83,7 +83,8 @@
+     "patches/mesa/turnip-darwin-fence-watcher-qos.patch",
+     "patches/mesa/ir3-fuse-subgroup-reduce-clusters.patch",
+     "patches/mesa/ir3-opt-hoist-simplify-imul.patch",
+-    "patches/mesa/ir3-dedup-preamble-slots.patch"
++    "patches/mesa/ir3-dedup-preamble-slots.patch",
++    "patches/mesa/dragon-a690.patch"
+   ],
+   "integer_fma_reference": {
+     "repository": "https://github.com/ucb-bar/berkeley-softfloat-3",

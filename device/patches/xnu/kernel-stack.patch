@@ -1,0 +1,15 @@
+Kernel stacks of 32 KiB. In the setup assistant, right after the choice of language, the first key bag is created: the key store works
+inside the kernel here, a Mac leaves that to the Secure Enclave. An exception taken in APFS on that path did not fit into 16 KiB:
+"Invalid kernel stack pointer (probable overflow)".
+
+--- a/osfmk/mach/arm/vm_param.h
++++ b/osfmk/mach/arm/vm_param.h
+@@ -389,7 +389,7 @@
+  * helps avoid kernel stack overflows when compiling with "-O0".
+  */
+ #ifndef KERNEL_STACK_MULTIPLIER
+-#define KERNEL_STACK_MULTIPLIER (1)
++#define KERNEL_STACK_MULTIPLIER (2)
+ #endif /* KERNEL_STACK_MULTIPLIER */
+ # define KERNEL_STACK_SIZE      (4*4096*KERNEL_STACK_MULTIPLIER)
+ #endif /* XNU_KERNEL_PRIVATE */

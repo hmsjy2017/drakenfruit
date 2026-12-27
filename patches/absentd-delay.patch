@@ -1,0 +1,25 @@
+The setup assistant and System Settings connect to softwareupdated again the moment a connection is closed, tens of times a second.
+Its stand-in closes a connection only after ten seconds.
+diff --git a/scripts/absent-service/absentd.c b/scripts/absent-service/absentd.c
+index 1c09157..fd9c968 100644
+--- a/scripts/absent-service/absentd.c
++++ b/scripts/absent-service/absentd.c
+@@ -9,6 +9,7 @@
+ #include <dispatch/dispatch.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <xpc/xpc.h>
+ 
+ static void refuse(const char *name)
+@@ -19,7 +20,9 @@ static void refuse(const char *name)
+         if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
+         xpc_connection_set_event_handler((xpc_connection_t)peer, ^(xpc_object_t event) { (void)event; });
+         xpc_connection_activate((xpc_connection_t)peer);
+-        xpc_connection_cancel((xpc_connection_t)peer);
++        const char *label = getenv("XPC_SERVICE_NAME");
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, label && strstr(label, "softwareupdated") ? 10 * NSEC_PER_SEC : 0),
++                       dispatch_get_main_queue(), ^{ xpc_connection_cancel((xpc_connection_t)peer); });
+     });
+     xpc_connection_activate(listener);
+ }

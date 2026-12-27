@@ -1,0 +1,11 @@
+--- a/drivers/Adreno740/NativeAdrenoPublish.cpp
++++ b/drivers/Adreno740/NativeAdrenoPublish.cpp
+@@ -1849,7 +1849,7 @@
+                  * rewrites report2 every ten seconds, so the reason another process's device failed would be gone from it. */
+                 char who[20]={};
+                 proc_selfname(who,sizeof who);
+-                if(value==0x7fff && !isRenderServer(who,sizeof who)) {
++                if(value==0x7fff) {   /* the board prints every row, the render server's too */
+                     for(auto &entry:native_adreno_client_text) {
+                         if(!entry.name[0]) strlcpy(entry.name,who,sizeof entry.name);
+                         if(!strncmp(entry.name,who,sizeof entry.name)) {line=entry.text;break;}

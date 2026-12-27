@@ -1,0 +1,49 @@
+# Installation in detail
+
+## Requirements
+
+- **Radxa Dragon Q8B.** The port was made and tested on the 16 GB version. 8 GB is the least that can work. Nobody has tried 8 or 32 GB:
+  with less than 16 GB the installer adapts the memory map and warns you, with more the kernel uses about 15 GiB.
+- **NVMe drive, 128 GB or larger.** It is erased. About 70 GB go to the system volumes and to a build directory that updates need; macOS gets
+  the rest, at most 1 TiB.
+- **Linux on a USB stick or a microSD card.** Tested with Ubuntu 26.04 for this board. Other arm64 distributions need either the `apfs`
+  module or headers of the running kernel, so that the installer can build the module. 1 GB of free space is enough.
+- **Internet**: 14 GB from Apple and about 1 GB from GitHub.
+- **Power supply with a reserve.** Peaks reach 52 W; a 90 W one was used here.
+- **Optional: MediaTek MT7922** (also sold as AMD RZ616) in the M.2 E-key slot, with antennas. No other Wi-Fi module was tested.
+
+## What the installer does
+
+1. Checks the board, memory, network, Secure Boot, boot order and APFS support. Nothing is changed before you confirm.
+2. Asks for the macOS version, the drive if there are several, and whether to update or to install from scratch.
+3. Downloads the system volumes from Apple straight to their partitions and compiles the kernel at the same time.
+4. Creates an empty Data volume and a boot entry. The first start opens Apple's setup assistant.
+
+An interrupted installation continues when you run the installer again. For unattended use see the variables at the top of `install.sh`.
+
+## Why it compiles on the board
+
+It is a matter of licenses. A finished kernel contains Apple's kernel extensions and corecrypto, a disk image would contain macOS itself, and
+neither may be redistributed. So every board compiles its own kernel and boot loader and assembles the system in place, without an
+intermediate image. This takes longer than copying an image: about 4 minutes on all eight cores, in parallel with the download. A whole
+installation took 6 minutes on a fast connection.
+
+## Updates
+
+Do not update from System Settings: that would replace the system volumes with ones this kernel does not match, and macOS would not start.
+The kernel therefore refuses to run `softwareupdated`. Setup Assistant still asks about automatic updates;
+the answer changes nothing. To update, run the installer again and choose *Update*. Users, files, programs and
+settings stay.
+
+## Apple Account
+
+The system calls itself a Mac mini. Its serial number is derived from the number of the board's processor and does not belong to a real
+Mac. The board cannot produce Secure Enclave signatures, and Apple can see that. Signing in may fail and may get the account blocked, so do
+not use your main one. Creating a new account from the board was refused.
+
+## If something goes wrong
+
+- **Another system starts.** Press F12 and choose the NVMe drive, or F2 > Radxa Platform Configuration > Boot Device Order > Prioritize UEFI
+  Boot Order = Enabled.
+- **macOS does not start.** Start Linux from the stick and run the installer again; *Update* keeps your files.
+- **The APFS module does not build.** The kernel of this Linux is too new or has no headers. Take another distribution.

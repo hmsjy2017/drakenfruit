@@ -1,0 +1,24 @@
+Tell the Qualcomm secure firmware to restart after a crash instead of waiting for a memory dump over USB: boot-arg dload-reg=<TCSR download
+mode register> clears bits 4 and 5 through SCM IO_WRITE, as qcom_scm_set_download_mode() of Linux does.
+
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -894,2 +894,13 @@
++static void
++no_dump_mode(void)
++{
++	uint64_t reg = 0;
++	if (PE_parse_boot_argn("dload-reg", &reg, sizeof(reg)) && reg != 0) {
++		register uint64_t x0 __asm__("x0") = 0x42000502, x1 __asm__("x1") = 2, x2 __asm__("x2") = reg, x3 __asm__("x3") = 0;
++		__asm__ volatile ("smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
++		    :: "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
++	}
++}
++
+ static bool
+ geni_uart_setup(void)
+@@ -899,2 +910,3 @@
+ 	}
++	no_dump_mode();
+ 	geni_uart_base = ml_io_map(base, GENI_UART_SIZE);

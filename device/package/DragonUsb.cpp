@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// USB-DWC3 controllers in host mode: the stock AppleUSBXHCI on top of the state left by UEFI (power, clocks and PHY are already up).
+// The methods come from QcomDwc3 (UniXNU): a subclass of AppleUSBXHCI, 64-bit registers written in halves, an identity table for the SMMU.
+#include "OriginalUsbXhciABI.h"
+#include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceMemory.h>
+#include <IOKit/IOInterruptEventSource.h>
+#include <IOKit/IOLib.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOWorkLoop.h>
+#include <kern/thread.h>
+#include <libkern/OSKextLib.h>
+#include <pexpert/pexpert.h>
+
+extern "C" vm_offset_t phystokv(uint64_t);
+extern kmod_info_t g_kernel_kmod_info;
+extern "C" {
+void dragon_usb_init(void) __asm__("__GLOBAL__sub_I_DragonUsb.cpp");
+IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context, uint32_t *readback, uint64_t *router);
+int armcpu_spi_mask(uint32_t intid, bool masked);
+}
+
+namespace {
+struct Port { uint64_t base; uint32_t intid, stream, gdsc, masterClock; };
+// A controller for four ports (USB-A and the on-board hub), then two ports of USB-C.
+const Port kPorts[] = {
+  {0xa400000, 133 + 32, 0x800, 0xab004, 0xab010},
+  {0xa600000, 803 + 32, 0x820, 0x0f004, 0x0f010},
+  {0xa800000, 810 + 32, 0x860, 0x10004, 0x10010},
+};
+constexpr uint64_t kGcc = 0x100000, kSmmu = 0x15000000;
+
+volatile uint32_t *map(uint64_t phys, uint64_t bytes)
+{
+  IODeviceMemory *memory = IODeviceMemory::withRange(phys, bytes);
+  IOMemoryMap *mapped = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+  OSSafeReleaseNULL(memory);
+  return mapped ? reinterpret_cast<volatile uint32_t *>(mapped->getVirtualAddress()) : nullptr;
+}
+void barrier() { __asm__ volatile("dsb sy" ::: "memory"); }
+void rmw(volatile uint32_t *reg, uint32_t clear, uint32_t set) { *reg = (*reg & ~clear) | set; barrier(); }
+
+uint64_t *gTable;
+uint64_t gTablePhysical;
+
+// Every context has its own ASID (the bank number): it is all that tells TLB entries apart.
+struct Context { uint64_t table; volatile uint32_t *cb; uint32_t asid; } gContexts[8];
+bool flush(const Context &c)
+{
+  c.cb[0x610 / 4] = c.asid;                                             // TLBIASID; the firmware does not perform a global flush
+  barrier();
+  c.cb[0x7f0 / 4] = 0;
+  barrier();
+  for (unsigned i = 0; i < 1000 && (c.cb[0x7f4 / 4] & 1); ++i) IODelay(1);
+  return !(c.cb[0x7f4 / 4] & 1);
+}
+
+// The stock driver does not clean the cache, so the stream goes through its own SMMU context: memory one to one, WB inner shareable.
+bool identity(volatile uint32_t *smmu, uint32_t stream, uint64_t table = 0)
+{
+  if (!table && !gTable) {
+    IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::withOptions(IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), 4096, 4096);
+    if (!memory || memory->prepare() != kIOReturnSuccess) return false;
+    gTable = static_cast<uint64_t *>(memory->getBytesNoCopy());
+    gTablePhysical = memory->getPhysicalSegment(0, nullptr, 0);
+    for (uint64_t i = 0; i < 512; ++i) gTable[i] = i >= 2 && i < 64 ? i << 30 | 1ull << 10 | 3ull << 8 | 1ull << 6 | 1 : 0;
+    for (unsigned i = 0; i < 512; i += 8) __asm__ volatile("dc cvac, %0" :: "r"(gTable + i) : "memory");
+    barrier();
+  }
+  const uint32_t id0 = smmu[0x20 / 4], id1 = smmu[0x24 / 4], groups = IOMin(id0 & 255, 128u), banks = id1 & 255, pages = 2u << (id1 >> 28 & 7);
+  uint64_t used[2] = {};
+  unsigned slot = ~0u, bank = banks - 1;
+  for (unsigned i = 0; i < groups; ++i) {
+    const uint32_t match = smmu[(0x800 + 4 * i) / 4], to = smmu[(0xc00 + 4 * i) / 4];
+    if (!(match >> 31)) { if (slot == ~0u) slot = i; continue; }
+    if (((match ^ stream) & ~(match >> 16) & 0x7fff) == 0) { slot = i; IOLog("DragonUsb: stream %x is already described: %x %x\n", stream, match, to); break; }
+  }
+  for (unsigned i = 0; i < groups; ++i)
+    if (smmu[(0x800 + 4 * i) / 4] >> 31) used[(smmu[(0xc00 + 4 * i) / 4] & 127) / 64] |= 1ull << (smmu[(0xc00 + 4 * i) / 4] & 63);
+  // The firmware keeps the last bank for bypass streams.
+  while (bank && (--bank, (used[bank / 64] >> bank % 64 & 1) || (smmu[(pages + bank) * 1024] & 1))) {}
+  if (slot == ~0u || !bank) return false;
+  volatile uint32_t *cb = smmu + (pages + bank) * 1024;
+  smmu[(0x1800 + 4 * bank) / 4] = 1;                                   // CBA2R: AArch64
+  smmu[(0x1000 + 4 * bank) / 4] = 1u << 16 | 0xfu << 12 | 3u << 8;     // CBAR: stage 1
+  cb[0x10 / 4] = (smmu[0x28 / 4] >> 4 & 7) | 7u << 15;                 // TCR2
+  cb[0x30 / 4] = 28u | 1u << 8 | 1u << 10 | 3u << 12 | 1u << 23;       // TCR: 64 GiB, 4 KiB, cacheable walk
+  if (!table) table = gTablePhysical;
+  cb[0x20 / 4] = uint32_t(table); cb[0x24 / 4] = uint32_t(table >> 32) | bank << 16;
+  cb[0x28 / 4] = 0; cb[0x2c / 4] = 0;
+  cb[0x38 / 4] = 0xff; cb[0x3c / 4] = 0;                               // MAIR: WB
+  barrier();
+  static unsigned contexts;
+  Context &context = gContexts[__atomic_fetch_add(&contexts, 1, __ATOMIC_RELAXED) % 8];
+  context = {table, cb, bank};
+  flush(context);
+  cb[0x58 / 4] = cb[0x58 / 4];
+  cb[0] = 1u | 1u << 1 | 1u << 2 | 1u << 5 | 1u << 12;                 // SCTLR
+  barrier();
+  smmu[(0xc00 + 4 * slot) / 4] = bank;
+  barrier();
+  smmu[(0x800 + 4 * slot) / 4] = 1u << 31 | stream;
+  barrier();
+  const bool ok = (cb[0] & 1) && (smmu[(0xc00 + 4 * slot) / 4] & 255) == bank && smmu[(0x800 + 4 * slot) / 4] == (1u << 31 | stream);
+  IOLog("DragonUsb: SMMU stream %x: slot %u bank %u SCTLR %x S2CR %x%s\n", stream, slot, bank, cb[0], smmu[(0xc00 + 4 * slot) / 4], ok ? "" : " ERROR");
+  return ok;
+}
+}
+
+// Own table for a stream of another driver (DragonAudio).
+// Stream 0: only flush the TLB of this table. The high 16 bits of the stream are a mask.
+extern "C" bool dragon_smmu_stream(uint32_t stream, uint64_t table)
+{
+  static volatile uint32_t *smmu;
+  if (!smmu) smmu = map(kSmmu, 0x100000);
+  if (stream) return smmu && identity(smmu, stream, table);
+  for (const Context &c : gContexts) if (c.cb && c.table == table) return flush(c);
+  return false;
+}
+
+// Controller provider: a register window and one interrupt.
+class DragonUsbNub : public IOService {
+  OSDeclareDefaultStructors(DragonUsbNub)
+  IOInterruptAction action = nullptr;
+  OSObject *target = nullptr;
+  void *refcon = nullptr;
+  bool attached = false;
+  static void fired(void *self) {
+    auto *nub = static_cast<DragonUsbNub *>(self);
+    if (nub->action) nub->action(nub->target, nub->refcon, nub, 0);
+  }
+public:
+  uint32_t intid = 0;
+  IOReturn getInterruptType(int source, int *type) override {
+    if (source || !type) return kIOReturnNoInterrupt;
+    *type = kIOInterruptTypeLevel;
+    return kIOReturnSuccess;
+  }
+  IOReturn registerInterrupt(int source, OSObject *owner, IOInterruptAction handler, void *context) override {
+    if (source || !handler) return kIOReturnNoInterrupt;
+    if (action) return kIOReturnNoResources;
+    target = owner; refcon = context; action = handler;
+    barrier();
+    if (!attached && armcpu_spi_attach(intid, false, fired, this, nullptr, nullptr) != kIOReturnSuccess) { action = nullptr; return kIOReturnNoResources; }
+    attached = true;
+    armcpu_spi_mask(intid, true);
+    return kIOReturnSuccess;
+  }
+  IOReturn unregisterInterrupt(int source) override { if (!source) { armcpu_spi_mask(intid, true); action = nullptr; } return source ? kIOReturnNoInterrupt : kIOReturnSuccess; }
+  IOReturn enableInterrupt(int source) override { if (!source) { armcpu_spi_mask(intid, false); } return source ? kIOReturnNoInterrupt : kIOReturnSuccess; }
+  IOReturn disableInterrupt(int source) override { if (!source) { armcpu_spi_mask(intid, true); } return source ? kIOReturnNoInterrupt : kIOReturnSuccess; }
+};
+OSDefineMetaClassAndStructors(DragonUsbNub, IOService)
+
+class DragonXhci : public AppleUSBXHCI {
+  OSDeclareDefaultStructors(DragonXhci)
+  volatile uint32_t *regs = nullptr, *ring1 = nullptr;
+  IOTimerEventSource *timer = nullptr;
+  IOInterruptEventSource *isoSource = nullptr;
+  uint64_t active = 0, window = 0;
+  static volatile uint32_t *at(void *base, uint32_t offset) { return reinterpret_cast<volatile uint32_t *>(static_cast<uint8_t *>(base) + offset); }
+
+  // The controller raises one interrupt, for interrupter 0. Rings 1 (transfers) and 2 (isochronous) are served by a timer:
+  // every 125 us while transfers are running and every 4 ms when idle.
+  void poll() {
+    if (isInactive() || !timer) return;
+    if (getPowerState() == 3) {
+      const uint32_t before = ring1[6];
+      // Ring 2 is read by the interrupt filter, the handler only distributes completions.
+      if (ring1[0x20 / 4 + 2] & 0xffff) { AppleUSBXHCI::isochronousFilterInterrupt(static_cast<IOFilterInterruptEventSource *>(isoSource)); AppleUSBXHCI::isochronousInterrupt(isoSource, 0); }
+      if (ring1[2] & 0xffff) AppleUSBXHCI::ioInterrupt(nullptr, 0);
+      if ((before ^ ring1[6]) & ~15u) active = mach_absolute_time();
+    }
+    if (mach_absolute_time() - active < window) timer->setTimeoutUS(125);
+    else timer->setTimeoutMS(4);
+  }
+public:
+  bool start(IOService *provider) override {
+    regs = map(provider->getDeviceMemoryWithIndex(0)->getPhysicalAddress(), 0x8000);
+    if (!regs || !AppleUSBXHCI::start(provider)) return false;
+    ring1 = regs + ((regs[0x18 / 4] & ~31u) + 0x40) / 4;
+    nanoseconds_to_absolutetime(5000000, &window);
+    isoSource = IOInterruptEventSource::interruptEventSource(this, [](OSObject *, IOInterruptEventSource *, int) {}, nullptr, 2);
+    timer = IOTimerEventSource::timerEventSource(this, [](OSObject *self, IOTimerEventSource *) { static_cast<DragonXhci *>(self)->poll(); });
+    IOWorkLoop *loop = getWorkLoop();
+    if (!loop || !isoSource || !timer || loop->addEventSource(isoSource) != kIOReturnSuccess || loop->addEventSource(timer) != kIOReturnSuccess) {
+      AppleUSBXHCI::stop(provider);
+      return false;
+    }
+    timer->setTimeoutMS(4);
+    return true;
+  }
+  void stop(IOService *provider) override {
+    if (timer) { timer->cancelTimeout(); getWorkLoop()->removeEventSource(timer); OSSafeReleaseNULL(timer); }
+    if (isoSource) { getWorkLoop()->removeEventSource(isoSource); OSSafeReleaseNULL(isoSource); }
+    AppleUSBXHCI::stop(provider);
+  }
+  IOReturn ringDoorbell(uint32_t slot, uint32_t endpoint) override {
+    const IOReturn result = AppleUSBXHCI::ringDoorbell(slot, endpoint);
+    active = mach_absolute_time();
+    return result;
+  }
+  // An idle controller is not turned off: nothing can wake it up.
+  uint32_t XHCI_DESIRED_POWER() override { return 3; }
+  uint32_t XHCI_READ32(void *base, uint32_t offset) override { return *at(base, offset); }
+  uint64_t XHCI_READ64(void *base, uint32_t offset) override { const uint64_t low = *at(base, offset); return low | uint64_t(*at(base, offset + 4)) << 32; }
+  void XHCI_WRITE32(void *base, uint32_t offset, uint32_t value) override { *at(base, offset) = value; barrier(); }
+  // The controller needs the high half first.
+  void XHCI_WRITE64(void *base, uint32_t offset, uint64_t value) override {
+    *at(base, offset + 4) = uint32_t(value >> 32);
+    barrier();
+    *at(base, offset) = uint32_t(value);
+    barrier();
+  }
+};
+OSDefineMetaClassAndStructors(DragonXhci, AppleUSBXHCI)
+
+static void startPort(const Port &port, uint32_t number, volatile uint32_t *gcc, volatile uint32_t *smmu)
+{
+  // Controller registers without power or clock hang the bus.
+  const uint32_t gdsc = gcc[port.gdsc / 4], clock = gcc[port.masterClock / 4];
+  if (!(gdsc >> 31) || clock >> 31) { IOLog("DragonUsb%u: UEFI did not bring up the controller: GDSC %x clock %x\n", number, gdsc, clock); return; }
+  volatile uint32_t *regs = map(port.base, 0x10000);
+  if (!regs) return;
+  const uint32_t cap = regs[0] & 0xff;
+  IOLog("DragonUsb%u: cap %x hcs %x GCTL %x id %x/%x U2 %x U3 %x cmd %x sts %x\n", number, regs[0], regs[1], regs[0xc110 / 4], regs[0xc120 / 4],
+        regs[0xc1a0 / 4], regs[0xc200 / 4], regs[0xc2c0 / 4], regs[cap / 4], regs[cap / 4 + 1]);
+  regs[cap / 4] &= ~1u;                                                // stop it if UEFI left it running
+  for (unsigned i = 0; i < 100 && !(regs[cap / 4 + 1] & 1); ++i) IODelay(1000);
+  if (!identity(smmu, port.stream)) { IOLog("DragonUsb%u: SMMU not configured\n", number); return; }
+  rmw(regs + 0xc110 / 4, 3u << 12, 1u << 12);                          // GCTL: host
+  rmw(regs + 0xc11c / 4, 0, 1u << 8 | 1u << 16 | 1u << 17);            // GUCTL1: no L1 and park mode
+  const uint32_t ports2 = number ? 1 : 4, ports3 = number ? 1 : 2;
+  for (uint32_t i = 0; i < ports2; ++i) rmw(regs + 0xc200 / 4 + i, 1u << 6 | 1u << 8, 0);   // PHY does not go to sleep
+  for (uint32_t i = 0; i < ports3; ++i) rmw(regs + 0xc2c0 / 4 + i, 1u << 17, 0);
+
+  auto *nub = OSTypeAlloc(DragonUsbNub);
+  IODeviceMemory *range = IODeviceMemory::withRange(port.base, 0x8000);
+  OSArray *ranges = range ? OSArray::withObjects((const OSObject **)&range, 1) : nullptr;
+  OSData *bus = OSData::withBytes(&number, 4);
+  static IOPMPowerState states[2] = {{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, kIOPMDeviceUsable, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+  if (!nub || !nub->init() || !ranges || !bus) return;
+  nub->intid = port.intid;
+  nub->setDeviceMemory(ranges);
+  nub->setName("usb-host");
+  char location[4];
+  snprintf(location, sizeof(location), "%u", number);
+  nub->setLocation(location);
+  nub->setProperty("bus-number", bus);
+  nub->setProperty("kUSBWakeExtraCurrentLimit", 1000ull, 32);
+  if (!nub->attach(IOService::getPlatform())) return;
+  nub->PMinit();
+  IOService::getPlatform()->joinPMtree(nub);
+  nub->registerPowerDriver(nub, states, 2);
+  nub->makeUsable();
+  nub->changePowerStateTo(1);
+  nub->registerService();
+  auto *host = OSTypeAlloc(DragonXhci);
+  const bool started = host && host->init() && host->attach(nub) && host->start(nub);
+  if (started) host->changePowerStateTo(3);
+  else IOLog("DragonUsb%u: controller not started\n", number);
+}
+
+static unsigned enabled = 7;   // usb=controller mask
+
+static void startUsb(void *, wait_result_t)
+{
+  const OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBXHCI");
+  void *handle = loaded == kOSReturnSuccess || loaded == kOSKextReturnStartStopError ? OSMetaClass::preModLoad(g_kernel_kmod_info.name) : nullptr;
+  volatile uint32_t *gcc = map(kGcc, 0x100000), *smmu = map(kSmmu, 0x100000);
+  if (!handle) IOLog("DragonUsb: AppleUSBXHCI 0x%x\n", loaded);
+  else {
+    dragon_usb_init();
+    if (OSMetaClass::postModLoad(handle) != kOSReturnSuccess) IOLog("DragonUsb: postModLoad\n");
+    else if (gcc && smmu) for (uint32_t i = 0; i < sizeof(kPorts) / sizeof(kPorts[0]); ++i) if (enabled >> i & 1) startPort(kPorts[i], i, gcc, smmu);
+  }
+  thread_terminate(current_thread());
+}
+
+extern "C" void dragon_usb_probe(void)
+{
+  PE_parse_boot_argn("usb", &enabled, sizeof(enabled));
+  thread_t thread = nullptr;
+  if (enabled && kernel_thread_start(startUsb, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+}

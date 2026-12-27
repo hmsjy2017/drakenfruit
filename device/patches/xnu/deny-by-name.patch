@@ -1,0 +1,16 @@
+deny-exec also takes a bare program name: `softwareupdated` stops both copies of Apple's update daemon, whose paths contain spaces or
+symbolic links. An update would replace the system volume with one this kernel does not match.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -7741,7 +7741,9 @@
+ 			while (n[l] && n[l] != ',') {
+ 				l++;
+ 			}
+-			if (l && strlen(path) == l && strncmp(path, n, l) == 0) {
++			/* An entry without a slash is a program name, wherever it is. */
++			const char *name = n[0] == '/' ? path : strrchr(path, '/') + 1;
++			if (l && strlen(name) == l && strncmp(name, n, l) == 0) {
+ 				denied = true;
+ 				break;
+ 			}

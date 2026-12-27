@@ -1,0 +1,116 @@
+diff -ru a/drivers/Adreno740/NativeAdrenoRing.cpp b/drivers/Adreno740/NativeAdrenoRing.cpp
+--- a/drivers/Adreno740/NativeAdrenoRing.cpp
++++ b/drivers/Adreno740/NativeAdrenoRing.cpp
+@@ -18,8 +18,13 @@
+     RingWptr = 0x0807,
+     RingScratch = 0x0885,     /* CP_SCRATCH(2) for A6XX..A7XX */
+     RingFenceOpcode = 0x46,   /* CP_EVENT_WRITE7 on A7XX */
++#if NATIVE_ADRENO_A6XX
++    RingFenceEvent = 0x04,    /* CACHE_FLUSH_TS; CP_EVENT_WRITE has no write-enable bit */
++    RingFenceEnable = 0,
++#else
+     RingFenceEvent = 0x31,    /* CACHE_CLEAN */
+     RingFenceEnable = 1u << 27,
++#endif
+     RingFenceIrq = 1u << 31,
+     RingBlockBytes = 32,
+     /* A7XX framing, as a7xx_submit() in the pinned a6xx_gpu.c emits it: CP_THREAD_CONTROL (0x17; THREAD bits 0..1,
+@@ -161,7 +166,12 @@
+         0x0210,0x0211,0x0212,0x0213,0x0201,0x0821,0x0825,0x0824,RingRptr,RingWptr,
+         0x0928,0x0929,0x092a,0x092b,0x092c,0x092d,0x0a66,0x0a6d,0x0a70,0x0a74,0x0a71,0x0a72};
+     if(!out)return kIOReturnBadArgument;
++#if NATIVE_ADRENO_A6XX
++    for(uint32_t i=16;i<NativeAdrenoRingStallWords;++i)out[i]=0;   /* the BV thread's registers */
++    for(uint32_t i=0;i<16;++i)
++#else
+     for(uint32_t i=0;i<NativeAdrenoRingStallWords;++i)
++#endif
+         if(io_.read32(io_.cookie,regs[i],&out[i]))return poison();
+     return kIOReturnSuccess;
+ }
+@@ -203,6 +213,36 @@
+  * requestContextReset() also carries the context entry a6xx_set_pagetable() emits when a new context first submits.
+  * Every prologue ends its BR-only part with the GPU cache flush and invalidate described at RingCacheFlush7. */
+ /* `number` is the fence this submission ends with: the start stamp goes to that fence's slot, which is not seqno_+1 once the two rings share one numbering. */
++#if NATIVE_ADRENO_A6XX
++/* a6xx_submit() and a6xx_set_pagetable() for one hardware thread: no thread control, markers or BV timestamps, and the special
++ * registers of the context entry are written with protected mode off. No preemption (a second ring is never attached). The word
++ * counts reserved by submitWords() are the A7XX ones, an upper bound of these. */
++IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32_t *end,uint32_t number)
++{
++    enum : uint32_t {SetProtectedMode=0x5f};
++    if(preempt_ || (table && !reset))return poison();
++    const uint32_t mask=(uint32_t)(ring_bytes_/4-1),off=0,on=1,invalidate=RingCacheInvalidate,
++        depth=RingCcuInvalidateDepth,color=RingCcuInvalidateColor;
++    uint32_t words[RingPrologueWords+RingResetWords+RingTableWords+RingStampWords]={0};
++    size_t n=packet(words,0,RingWaitForIdle,nullptr,0);
++    if(reset) {
++        const uint32_t update[4]={(uint32_t)table_,(uint32_t)(table_>>32),0,0},
++            sram[6]={RingWaitWriteEq,RingPerfctrSramInitStatus,0,1,1,0};
++        if(n)n=packet(words,n,SetProtectedMode,&off,1);
++        if(n && AdrenoPM4Type4(RingPerfctrSramInit,1,&words[n])==AdrenoPM4Success) {words[n+1]=1;n+=2;} else n=0;
++        if(n && table)n=packet(words,n,RingSmmuTableUpdate,update,4);
++        if(n)n=packet(words,n,RingFenceOpcode,&invalidate,1);
++        if(n)n=packet(words,n,RingWaitRegMem,sram,6);
++        if(n)n=packet(words,n,SetProtectedMode,&on,1);
++    } else if(n)n=packet(words,n,RingFenceOpcode,&invalidate,1);
++    if(n && stamps_)n=stamp(words,n,fence_iova_,number,false);
++    if(n)n=packet(words,n,RingFenceOpcode,&depth,1);
++    if(n)n=packet(words,n,RingFenceOpcode,&color,1);
++    if(!n)return poison();
++    for(uint32_t i=0;i<n;++i)ring_[(at+i)&mask]=words[i];
++    *end=(at+(uint32_t)n)&mask;return kIOReturnSuccess;
++}
++#else
+ IOReturn NativeAdrenoRing::emitPrologue(uint32_t at,bool reset,bool table,uint32_t *end,uint32_t number)
+ {
+     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
+@@ -255,6 +295,7 @@
+     for(uint32_t i=0;i<count;++i)ring_[(at+i)&mask]=words[i];
+     *end=(at+count)&mask;return kIOReturnSuccess;
+ }
++#endif
+ /* Writes the timestamp fence that makes a submission observable. */
+ IOReturn NativeAdrenoRing::emitFence(uint32_t at,uint32_t seqno,uint32_t *end)
+ {
+@@ -276,6 +317,21 @@
+ {
+     return emitFramedFence(at,seqno,end,preempt_);
+ }
++#if NATIVE_ADRENO_A6XX
++IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *end,bool yield)
++{
++    if(yield)return poison();
++    if(stamps_) {
++        const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
++        uint32_t words[RingStampWords]={0};
++        const size_t n=stamp(words,0,fence_iova_,seqno,true);
++        if(!n)return poison();
++        for(uint32_t i=0;i<n;++i)ring_[(at+i)&mask]=words[i];
++        at=(at+(uint32_t)n)&mask;
++    }
++    return emitFence(at,seqno,end);
++}
++#else
+ IOReturn NativeAdrenoRing::emitFramedFence(uint32_t at,uint32_t seqno,uint32_t *end,bool yield)
+ {
+     const uint32_t mask=(uint32_t)(ring_bytes_/4-1);
+@@ -309,6 +365,7 @@
+     for(uint32_t i=0;i<total;++i)ring_[(at+i)&mask]=words[i];
+     *end=(at+total)&mask;return kIOReturnSuccess;
+ }
++#endif
+ IOReturn NativeAdrenoRing::attach(const NativeAdrenoRingIo *io,const NativeAdrenoRingCache *cache,
+     void *ring,size_t ring_bytes,uint64_t ring_iova,void *fence,size_t fence_bytes,uint64_t fence_iova)
+ {
+@@ -570,6 +627,10 @@
+     enum : uint32_t {BvRptr=0x0a66,BvIb1Base=0x0a6d,BvIb1Rem=0x0a70,BvIb2Base=0x0a71,BvIb2Rem=0x0a74,BvRoqAvailIb1=0x0a90,BvRoqAvailIb2=0x0a91};
+     if(!out)return kIOReturnBadArgument;
+     if(!attached_)return kIOReturnNotReady;
++#if NATIVE_ADRENO_A6XX
++    for(unsigned i=0;i<5;++i)out[i]=0;
++    return kIOReturnSuccess;
++#endif
+     uint32_t roq1=0,roq2=0;
+     if(io_.read32(io_.cookie,BvRptr,&out[0]) || io_.read32(io_.cookie,BvIb1Base,&out[1]) || io_.read32(io_.cookie,BvIb2Base,&out[2]) ||
+         io_.read32(io_.cookie,BvIb1Rem,&out[3]) || io_.read32(io_.cookie,BvIb2Rem,&out[4]) ||

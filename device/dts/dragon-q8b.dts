@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+/dts-v1/;
+
+/* Radxa Dragon Q8B, minimal description to enter XNU.
+ * Addresses come from the Device Tree and /proc/iomem of a running board. */
+/ {
+    model = "Radxa Dragon Q8B";
+    compatible = "radxa,dragon-q8b", "qcom,sc8280xp";
+    #address-cells = <2>;
+    #size-cells = <2>;
+    interrupt-parent = <&intc>;
+
+    // bluetoothd looks for this node; the address is filled in by DragonBluetooth.cpp
+    bluetooth {
+        device_type = "bluetooth";
+        compatible = "mediatek,mt7922-bluetooth";
+        unixnu,adt-name = "bluetooth";
+        transport-encoding = <1>;
+        transport-speed = <3200000>;
+        status = "okay";
+    };
+
+    cpus {
+        #address-cells = <2>;
+        #size-cells = <0>;
+        timebase-frequency = <19200000>;
+
+        cpu@0 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a78c";
+            reg = <0x0 0x000>;
+            enable-method = "psci";
+        };
+        cpu@100 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a78c";
+            reg = <0x0 0x100>;
+            enable-method = "psci";
+        };
+        cpu@200 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a78c";
+            reg = <0x0 0x200>;
+            enable-method = "psci";
+        };
+        cpu@300 {
+            device_type = "cpu";
+            compatible = "arm,cortex-a78c";
+            reg = <0x0 0x300>;
+            enable-method = "psci";
+        };
+        cpu@400 {
+            device_type = "cpu";
+            compatible = "arm,cortex-x1c";
+            reg = <0x0 0x400>;
+            enable-method = "psci";
+        };
+        cpu@500 {
+            device_type = "cpu";
+            compatible = "arm,cortex-x1c";
+            reg = <0x0 0x500>;
+            enable-method = "psci";
+        };
+        cpu@600 {
+            device_type = "cpu";
+            compatible = "arm,cortex-x1c";
+            reg = <0x0 0x600>;
+            enable-method = "psci";
+        };
+        cpu@700 {
+            device_type = "cpu";
+            compatible = "arm,cortex-x1c";
+            reg = <0x0 0x700>;
+            enable-method = "psci";
+        };
+    };
+
+    psci {
+        compatible = "arm,psci-1.0";
+        method = "smc";
+    };
+
+    timer {
+        compatible = "arm,armv8-timer";
+        interrupts = <1 13 0xff08>, <1 14 0xff08>, <1 11 0xff08>, <1 10 0xff08>;
+    };
+
+    /* First bank, 14 GiB. The second one (2 GiB at 0x800000000) is not described: UniXNU accepts a single
+     * contiguous range, and there are windows between the banks (PCIe). */
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x0 0x80000000 0x3 0x80000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        smem-hyp@80000000 {
+            reg = <0x0 0x80000000 0x0 0x860000>;
+            no-map;
+        };
+        cmd-db@80860000 {
+            reg = <0x0 0x80860000 0x0 0x20000>;
+            no-map;
+        };
+        reserved@80880000 {
+            reg = <0x0 0x80880000 0x0 0x80000>;
+            no-map;
+        };
+        smem@80900000 {
+            reg = <0x0 0x80900000 0x0 0x200000>;
+            no-map;
+        };
+        reserved@80b00000 {
+            reg = <0x0 0x80b00000 0x0 0x100000>;
+            no-map;
+        };
+        reserved@83b00000 {
+            reg = <0x0 0x83b00000 0x0 0x1700000>;
+            no-map;
+        };
+        reserved@85b00000 {
+            reg = <0x0 0x85b00000 0x0 0xc00000>;
+            no-map;
+        };
+        adsp@86c00000 {
+            reg = <0x0 0x86c00000 0x0 0x2000000>;
+            no-map;
+        };
+        slpi@88c00000 {
+            reg = <0x0 0x88c00000 0x0 0x1500000>;
+            no-map;
+        };
+        cdsp0@8a100000 {
+            reg = <0x0 0x8a100000 0x0 0x1e00000>;
+            no-map;
+        };
+        gpu-mem@8bf00000 {
+            reg = <0x0 0x8bf00000 0x0 0x2000>;
+            no-map;
+        };
+        video@8c600000 {
+            reg = <0x0 0x8c600000 0x0 0x700000>;
+            no-map;
+        };
+        reserved@aeb00000 {
+            reg = <0x0 0xaeb00000 0x0 0x16600000>;
+            no-map;
+        };
+    };
+
+    soc {
+        compatible = "simple-bus";
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        intc: interrupt-controller@17a00000 {
+            compatible = "arm,gic-v3";
+            unixnu,adt-name = "intc";
+            #interrupt-cells = <3>;
+            #address-cells = <0>;
+            interrupt-controller;
+            redistributor-stride = <0x0 0x20000>;
+            reg = <0x0 0x17a00000 0x0 0x10000>,
+                  <0x0 0x17a60000 0x0 0x100000>;
+            /* No interrupts property: IOKit looks for the parent by AAPL,phandle, which the ADT lacks, and panics. */
+        };
+
+        /* UART 0x884000 is below the arm-io window, its address is given by the parameter geni-uart. */
+    };
+};

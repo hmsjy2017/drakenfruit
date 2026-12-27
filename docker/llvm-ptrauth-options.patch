@@ -1,0 +1,172 @@
+diff --git a/clang/include/clang/Basic/Attr.td b/clang/include/clang/Basic/Attr.td
+index 8c6730e68..406534d28 100644
+--- a/clang/include/clang/Basic/Attr.td
++++ b/clang/include/clang/Basic/Attr.td
+@@ -3836,7 +3836,8 @@ def PointerAuth : TypeAttr {
+   let Spellings = [CustomKeyword<"__ptrauth">];
+   let Args = [IntArgument<"Key">,
+               BoolArgument<"AddressDiscriminated", 1>,
+-              IntArgument<"ExtraDiscriminator", 1>];
++              IntArgument<"ExtraDiscriminator", 1>,
++              StringArgument<"Options", 1>];
+   let Documentation = [PtrAuthDocs];
+ }
+ 
+diff --git a/clang/lib/CodeGen/CGExprAgg.cpp b/clang/lib/CodeGen/CGExprAgg.cpp
+index f18978c7a..66684dd07 100644
+--- a/clang/lib/CodeGen/CGExprAgg.cpp
++++ b/clang/lib/CodeGen/CGExprAgg.cpp
+@@ -1732,11 +1732,17 @@ static bool isSimpleZero(const Expr *E, CodeGenFunction &CGF) {
+   return false;
+ }
+ 
++/// Whether null is stored to this l-value as a signed, nonzero bit pattern.
++static bool authenticatesNull(LValue LV) {
++  PointerAuthQualifier PtrAuth = LV.getQuals().getPointerAuth();
++  return PtrAuth && PtrAuth.authenticatesNullValues();
++}
++
+ void AggExprEmitter::EmitInitializationToLValue(Expr *E, LValue LV) {
+   QualType type = LV.getType();
+   // FIXME: Ignore result?
+   // FIXME: Are initializers affected by volatile?
+-  if (Dest.isZeroed() && isSimpleZero(E, CGF)) {
++  if (Dest.isZeroed() && isSimpleZero(E, CGF) && !authenticatesNull(LV)) {
+     // Storing "i32 0" to a zero'd memory location is a noop.
+     return;
+   } else if (isa<ImplicitValueInitExpr>(E) || isa<CXXScalarValueInitExpr>(E)) {
+@@ -1757,7 +1763,8 @@ void AggExprEmitter::EmitNullInitializationToLValue(LValue lv) {
+ 
+   // If the destination slot is already zeroed out before the aggregate is
+   // copied into it, we don't have to emit any zeros here.
+-  if (Dest.isZeroed() && CGF.getTypes().isZeroInitializable(type))
++  if (Dest.isZeroed() && CGF.getTypes().isZeroInitializable(type) &&
++      !authenticatesNull(lv))
+     return;
+ 
+   if (CGF.hasScalarEvaluationKind(type)) {
+@@ -1769,7 +1776,12 @@ void AggExprEmitter::EmitNullInitializationToLValue(LValue lv) {
+       CGF.EmitStoreThroughBitfieldLValue(RValue::get(null), lv);
+     } else {
+       assert(lv.isSimple());
+-      CGF.EmitStoreOfScalar(null, lv, /* isInitialization */ true);
++      llvm::Value *value = null;
++      if (authenticatesNull(lv))
++        value = CGF.EmitPointerAuthQualify(
++            lv.getQuals().getPointerAuth(), null, type.getUnqualifiedType(),
++            lv.getAddress(), /*IsKnownNonNull=*/false);
++      CGF.EmitStoreOfScalar(value, lv, /* isInitialization */ true);
+     }
+   } else {
+     // There's a potential optimization opportunity in combining
+diff --git a/clang/lib/CodeGen/CGPointerAuth.cpp b/clang/lib/CodeGen/CGPointerAuth.cpp
+index 438d08b53..7e8b8189c 100644
+--- a/clang/lib/CodeGen/CGPointerAuth.cpp
++++ b/clang/lib/CodeGen/CGPointerAuth.cpp
+@@ -362,6 +362,19 @@ llvm::Value *CodeGenFunction::emitPointerAuthResign(
+   if (!CurAuthInfo && !NewAuthInfo)
+     return Value;
+ 
++  // A schema that authenticates null values signs null like any other pointer,
++  // so its raw representation of null is not zero. If the other side is signed
++  // and maps null to zero, go through the unsigned value.
++  bool CurAuthsNull = CurAuthInfo && CurAuthInfo.authenticatesNullValues();
++  bool NewAuthsNull = NewAuthInfo && NewAuthInfo.authenticatesNullValues();
++  if (CurAuthInfo && NewAuthInfo && CurAuthsNull != NewAuthsNull) {
++    Value = emitPointerAuthResign(Value, Type, CurAuthInfo, CGPointerAuthInfo(),
++                                  IsKnownNonNull);
++    return emitPointerAuthResign(Value, Type, CGPointerAuthInfo(), NewAuthInfo,
++                                 IsKnownNonNull);
++  }
++  bool AuthsNull = CurAuthsNull || NewAuthsNull;
++
+   llvm::Value *Null = nullptr;
+   // If the value is obviously null, we're done.
+   if (auto *PointerValue = dyn_cast<llvm::PointerType>(Value->getType())) {
+@@ -370,7 +383,7 @@ llvm::Value *CodeGenFunction::emitPointerAuthResign(
+     assert(Value->getType()->isIntegerTy());
+     Null = llvm::ConstantInt::get(IntPtrTy, 0);
+   }
+-  if (Value == Null)
++  if (Value == Null && !AuthsNull)
+     return Value;
+ 
+   // If both schemas sign the same way, we're done.
+@@ -390,7 +403,8 @@ llvm::Value *CodeGenFunction::emitPointerAuthResign(
+ 
+   // Null pointers have to be mapped to null, and the ptrauth_resign
+   // intrinsic doesn't do that.
+-  if (!IsKnownNonNull && !llvm::isKnownNonZero(Value, CGM.getDataLayout())) {
++  if (!AuthsNull && !IsKnownNonNull &&
++      !llvm::isKnownNonZero(Value, CGM.getDataLayout())) {
+     ContBB = createBasicBlock("resign.cont");
+     ResignBB = createBasicBlock("resign.nonnull");
+ 
+diff --git a/clang/lib/Parse/ParseDecl.cpp b/clang/lib/Parse/ParseDecl.cpp
+index 1d3789a10..0eed50d08 100644
+--- a/clang/lib/Parse/ParseDecl.cpp
++++ b/clang/lib/Parse/ParseDecl.cpp
+@@ -3200,7 +3200,7 @@ void Parser::ParsePtrauthQualifier(ParsedAttributes &Attrs) {
+   T.consumeClose();
+   SourceLocation EndLoc = T.getCloseLocation();
+ 
+-  if (ArgExprs.empty() || ArgExprs.size() > 3) {
++  if (ArgExprs.empty() || ArgExprs.size() > 4) {
+     Diag(KwLoc, diag::err_ptrauth_qualifier_bad_arg_count);
+     return;
+   }
+diff --git a/clang/lib/Sema/SemaType.cpp b/clang/lib/Sema/SemaType.cpp
+index 9de4f12aa..4d1c8a526 100644
+--- a/clang/lib/Sema/SemaType.cpp
++++ b/clang/lib/Sema/SemaType.cpp
+@@ -8659,8 +8659,8 @@ static void HandleNeonVectorTypeAttr(QualType &CurType, const ParsedAttr &Attr,
+ static void HandlePtrAuthQualifier(ASTContext &Ctx, QualType &T,
+                                    const ParsedAttr &Attr, Sema &S) {
+ 
+-  assert((Attr.getNumArgs() > 0 && Attr.getNumArgs() <= 3) &&
+-         "__ptrauth qualifier takes between 1 and 3 arguments");
++  assert((Attr.getNumArgs() > 0 && Attr.getNumArgs() <= 4) &&
++         "__ptrauth qualifier takes between 1 and 4 arguments");
+   Expr *KeyArg = Attr.getArgAsExpr(0);
+   Expr *IsAddressDiscriminatedArg =
+       Attr.getNumArgs() >= 2 ? Attr.getArgAsExpr(1) : nullptr;
+@@ -8682,6 +8682,30 @@ static void HandlePtrAuthQualifier(ASTContext &Ctx, QualType &T,
+   IsInvalid |= !S.checkPointerAuthDiscriminatorArg(
+       ExtraDiscriminatorArg, PointerAuthDiscArgKind::Extra, ExtraDiscriminator);
+ 
++  // Apple's fourth argument is a comma separated option string. Accept only the
++  // options whose code generation is known to match, and reject the rest.
++  bool AuthenticatesNullValues = false;
++  if (Attr.getNumArgs() == 4) {
++    const auto *Options =
++        dyn_cast<StringLiteral>(Attr.getArgAsExpr(3)->IgnoreParenImpCasts());
++    SmallVector<StringRef, 2> Names;
++    if (Options)
++      Options->getString().split(Names, ',');
++    for (StringRef Name : Names) {
++      Name = Name.trim();
++      if (Name == "authenticates-null-values")
++        AuthenticatesNullValues = true;
++      else if (!Name.empty() && Name != "sign-and-auth")
++        Options = nullptr;
++    }
++    if (!Options) {
++      S.Diag(Attr.getLoc(), S.getDiagnostics().getCustomDiagID(
++                                DiagnosticsEngine::Error,
++                                "unsupported '__ptrauth' options argument"));
++      IsInvalid = true;
++    }
++  }
++
+   if (IsInvalid) {
+     Attr.setInvalid();
+     return;
+@@ -8710,7 +8734,7 @@ static void HandlePtrAuthQualifier(ASTContext &Ctx, QualType &T,
+   PointerAuthQualifier Qual = PointerAuthQualifier::Create(
+       Key, IsAddressDiscriminated, ExtraDiscriminator,
+       PointerAuthenticationMode::SignAndAuth, /*IsIsaPointer=*/false,
+-      /*AuthenticatesNullValues=*/false);
++      AuthenticatesNullValues);
+   T = S.Context.getPointerAuthType(T, Qual);
+ }
+ 

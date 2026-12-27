@@ -1,0 +1,13 @@
+# SM8550 has the same core numbering (MPIDR 0x0..0x700); only its XNU patches are used here for SMP.
+[[source]]
+name = "sm8550"
+kind = "soc"
+git = "https://github.com/UniXNU/UniXNU-sm8550-common.git"
+commit = "e595ea04228e89752c1081a75bdcdbc513c473d9"
+
+# Family headers with the private IONetworkController slots that are missing from the SDK.
+[[source]]
+name = "IONetworkingFamily"
+kind = "refer"
+git = "https://github.com/apple-oss-distributions/IONetworkingFamily.git"
+commit = "bb910e2b458939f6b1f53c0fa6907f258b431ea4"

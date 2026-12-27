@@ -1,0 +1,13 @@
+The board's firmware runs the ADSP (USB-C and charger) and stops it in ExitBootServices only for a caller of the loader code type:
+this image is a boot service driver, so without it the DSP keeps running under XNU and its restart hangs the board.
+
+--- a/DarwinBootPkg/Driver/DarwinBoot.c
++++ b/DarwinBootPkg/Driver/DarwinBoot.c
+@@ -1594,6 +1594,7 @@
+   Status = gBS->HandleProtocol (ImageHandle, &gEfiLoadedImageProtocolGuid, (VOID **)&Loaded);
+   if (EFI_ERROR (Status)) { return Status; }
+   mImage = ImageHandle;
++  Loaded->ImageCodeType = EfiLoaderCode;
+   DrawLogo (Loaded->DeviceHandle);
+   Status = gBS->InstallMultipleProtocolInterfaces (&ImageHandle, &gUniXNULoaderProtocolGuid, &mLoader, NULL);
+   if (!EFI_ERROR (Status)) {

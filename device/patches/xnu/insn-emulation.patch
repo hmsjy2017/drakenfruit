@@ -1,0 +1,428 @@
+Execute SHA3, SHA512, FHM, FCMA, JSCVT, FRINTTS, DIT and SB, which the Cortex-A78C/X1C do not have.
+
+diff --git a/osfmk/arm64/insn_emulate.h b/osfmk/arm64/insn_emulate.h
+new file mode 100644
+--- /dev/null
++++ b/osfmk/arm64/insn_emulate.h
+@@ -0,0 +1,363 @@
++/* SPDX-License-Identifier: BSD-2-Clause-Patent */
++/*
++ * Instructions macOS arm64e code uses without a feature check (its baseline is the M1) and Armv8.2 cores such as the
++ * Cortex-A78C and Cortex-X1C do not have: SHA3, SHA512, FHM, FCMA, JSCVT, FRINTTS, DIT and SB. The undefined
++ * instruction handler executes them on the saved register state.
++ */
++#ifndef _ARM64_INSN_EMULATE_H_
++#define _ARM64_INSN_EMULATE_H_
++
++#include <stdint.h>
++#include <stdbool.h>
++
++typedef union {
++	__uint128_t q;
++	uint64_t d[2];
++	uint32_t s[4];
++	uint16_t h[8];
++} insn_vreg_t;
++
++/* What an instruction changes besides the vector registers. */
++typedef struct {
++	insn_vreg_t *v;
++	uint32_t fpcr, fpsr;
++	bool set_x, set_nzcv;
++	uint32_t xreg, nzcv;
++	uint64_t xval;
++} insn_state_t;
++
++static inline uint64_t
++insn_ror(uint64_t x, unsigned n)
++{
++	n &= 63;
++	return n ? (x >> n) | (x << (64 - n)) : x;
++}
++
++/* d + n * m with one rounding, on elements of 1 << size bytes, under the FPCR of the interrupted code. */
++static inline uint64_t
++insn_fmadd(unsigned size, uint64_t d, uint64_t n, uint64_t m)
++{
++	switch (size) {
++	case 1:
++		__asm__ volatile (".arch_extension fp16\n fmov h0, %w0\n fmov h1, %w1\n fmov h2, %w2\n fmadd h0, h1, h2, h0\n fmov %w0, h0"
++		    : "+r"(d) : "r"(n), "r"(m) : "v0", "v1", "v2");
++		return d & 0xffff;
++	case 2:
++		__asm__ volatile ("fmov s0, %w0\n fmov s1, %w1\n fmov s2, %w2\n fmadd s0, s1, s2, s0\n fmov %w0, s0"
++		    : "+r"(d) : "r"(n), "r"(m) : "v0", "v1", "v2");
++		return d & 0xffffffff;
++	default:
++		__asm__ volatile ("fmov d0, %0\n fmov d1, %1\n fmov d2, %2\n fmadd d0, d1, d2, d0\n fmov %0, d0"
++		    : "+r"(d) : "r"(n), "r"(m) : "v0", "v1", "v2");
++		return d;
++	}
++}
++
++static inline uint64_t
++insn_fadd(unsigned size, uint64_t n, uint64_t m)
++{
++	switch (size) {
++	case 1:
++		__asm__ volatile (".arch_extension fp16\n fmov h0, %w0\n fmov h1, %w1\n fadd h0, h0, h1\n fmov %w0, h0"
++		    : "+r"(n) : "r"(m) : "v0", "v1");
++		return n & 0xffff;
++	case 2:
++		__asm__ volatile ("fmov s0, %w0\n fmov s1, %w1\n fadd s0, s0, s1\n fmov %w0, s0" : "+r"(n) : "r"(m) : "v0", "v1");
++		return n & 0xffffffff;
++	default:
++		__asm__ volatile ("fmov d0, %0\n fmov d1, %1\n fadd d0, d0, d1\n fmov %0, d0" : "+r"(n) : "r"(m) : "v0", "v1");
++		return n;
++	}
++}
++
++/* The exact value of a half as a single; a signalling NaN stays one, so the multiplication sees what it should. */
++static inline uint32_t
++insn_h2s(uint16_t h, uint32_t fpcr)
++{
++	uint32_t sign = (uint32_t)(h & 0x8000) << 16, exp = (h >> 10) & 31, frac = h & 0x3ff;
++	if (exp == 31) {
++		return sign | 0x7f800000 | (frac << 13);
++	}
++	if (exp) {
++		return sign | ((exp + 112) << 23) | (frac << 13);
++	}
++	if (!frac || (fpcr & (1u << 19))) {
++		return sign;
++	}
++	unsigned shift = (unsigned)__builtin_clz(frac) - 21;
++	return sign | ((113 - shift) << 23) | (((frac << shift) & 0x3ff) << 13);
++}
++
++static inline uint64_t
++insn_get(const insn_vreg_t *v, unsigned size, unsigned i)
++{
++	return size == 1 ? v->h[i] : size == 2 ? v->s[i] : v->d[i];
++}
++
++static inline void
++insn_put(insn_vreg_t *v, unsigned size, unsigned i, uint64_t x)
++{
++	if (size == 1) {
++		v->h[i] = (uint16_t)x;
++	} else if (size == 2) {
++		v->s[i] = (uint32_t)x;
++	} else {
++		v->d[i] = x;
++	}
++}
++
++/* FCMLA on whole vectors; index < 0 takes the pair of the same position, else always that pair of Vm. */
++static inline void
++insn_fcmla(insn_vreg_t *v, uint32_t rd, uint32_t rn, uint32_t rm, unsigned size, unsigned rot, bool q, int index)
++{
++	const insn_vreg_t n = v[rn], m = v[rm], d = v[rd];
++	insn_vreg_t r = { .q = 0 };
++	const uint64_t sign = 1ull << ((8u << size) - 1);
++	const unsigned pairs = (q ? 8u : 4u) >> size;
++	for (unsigned i = 0; i < pairs; i++) {
++		const unsigned p = index < 0 ? i : (unsigned)index;
++		const uint64_t e = insn_get(&n, size, 2 * i + (rot & 1));
++		uint64_t re = insn_get(&m, size, 2 * p + (rot & 1)), im = insn_get(&m, size, 2 * p + !(rot & 1));
++		if (rot == 1 || rot == 2) {
++			re ^= sign;
++		}
++		if (rot >= 2) {
++			im ^= sign;
++		}
++		insn_put(&r, size, 2 * i, insn_fmadd(size, insn_get(&d, size, 2 * i), e, re));
++		insn_put(&r, size, 2 * i + 1, insn_fmadd(size, insn_get(&d, size, 2 * i + 1), e, im));
++	}
++	v[rd] = r;
++}
++
++static inline void
++insn_fmlal(insn_vreg_t *v, uint32_t rd, uint32_t rn, uint32_t rm, bool q, bool upper, bool sub, int index, uint32_t fpcr)
++{
++	const insn_vreg_t n = v[rn], m = v[rm], d = v[rd];
++	insn_vreg_t r = { .q = 0 };
++	const unsigned count = q ? 4 : 2;
++	for (unsigned i = 0; i < count; i++) {
++		const unsigned k = i + (upper ? count : 0);
++		const uint32_t a = insn_h2s(n.h[k], fpcr) ^ (sub ? 0x80000000u : 0);
++		r.s[i] = (uint32_t)insn_fmadd(2, d.s[i], a, insn_h2s(m.h[index < 0 ? k : (unsigned)index], fpcr));
++	}
++	v[rd] = r;
++}
++
++static inline void
++insn_fjcvtzs(insn_state_t *st, uint32_t rd, uint32_t rn)
++{
++	const uint64_t x = st->v[rn].d[0], frac = x & ((1ull << 52) - 1);
++	const int exp = (int)((x >> 52) & 0x7ff);
++	const bool neg = x >> 63;
++	uint64_t r = 0;
++	bool exact = false;
++	if (exp == 0) {
++		exact = !frac && !neg;
++		if (frac) {
++			st->fpsr |= (st->fpcr & (1u << 24)) ? 1u << 7 : 1u << 4; /* IDC : IXC */
++			exact = (st->fpcr & (1u << 24)) && !neg;
++		}
++	} else if (exp == 0x7ff) {
++		st->fpsr |= 1; /* IOC */
++	} else {
++		const uint64_t man = frac | (1ull << 52);
++		const int shift = exp - 1075;
++		bool inexact = false, over;
++		if (shift >= 0) {
++			r = shift < 32 ? man << shift : 0; /* only the low 32 bits count */
++			over = true;
++		} else if (shift > -53) {
++			r = man >> -shift;
++			inexact = (man & ((1ull << -shift) - 1)) != 0;
++			over = r > (neg ? 0x80000000ull : 0x7fffffffull);
++		} else {
++			inexact = true;
++			over = false;
++		}
++		if (neg) {
++			r = 0 - r;
++		}
++		st->fpsr |= over ? 1u : inexact ? 1u << 4 : 0;
++		exact = !over && !inexact;
++	}
++	st->set_x = st->set_nzcv = true;
++	st->xreg = rd;
++	st->xval = (uint32_t)r;
++	st->nzcv = exact ? 1u << 30 : 0;
++}
++
++/* FRINT32Z/X and FRINT64Z/X: round to integral; out of range (or NaN) is invalid and gives the most negative integer. */
++static inline uint64_t
++insn_frintts(unsigned size, uint64_t x, unsigned bits, bool zero)
++{
++	uint64_t r, near, most, before;
++	const uint64_t sign = size == 2 ? 1ull << 31 : 1ull << 63;
++	__asm__ volatile ("mrs %0, fpsr" : "=r"(before));
++	/* FRINTX also raises the inexact flag, which FRINTZ does not. */
++	if (size == 2) {
++		__asm__ volatile ("fmov s0, %w2\n frintz s1, s0\n frintx s0, s0\n fmov %w0, s1\n fmov %w1, s0"
++		    : "=&r"(r), "=&r"(near) : "r"(x) : "v0", "v1");
++		most = sign | ((uint64_t)(127 + bits - 1) << 23);
++	} else {
++		__asm__ volatile ("fmov d0, %2\n frintz d1, d0\n frintx d0, d0\n fmov %0, d1\n fmov %1, d0"
++		    : "=&r"(r), "=&r"(near) : "r"(x) : "v0", "v1");
++		most = sign | ((uint64_t)(1023 + bits - 1) << 52);
++	}
++	if (!zero) {
++		r = near;
++	}
++	if ((r & ~sign) < (most & ~sign) || r == most) {
++		return r;
++	}
++	__asm__ volatile ("msr fpsr, %0" : : "r"(before | 1));
++	return most;
++}
++
++/* Executes one instruction; false when it is not one of the above. */
++static inline bool
++insn_emulate(insn_state_t *st, uint32_t insn)
++{
++	insn_vreg_t *v = st->v;
++	const uint32_t rd = insn & 31, rn = (insn >> 5) & 31, ra = (insn >> 10) & 31, rm = (insn >> 16) & 31;
++	const bool q = (insn >> 30) & 1;
++	insn_vreg_t t;
++
++	if ((insn >> 24) == 0xce) {
++		const insn_vreg_t d = v[rd], n = v[rn], m = v[rm], a = v[ra];
++		if ((insn & 0xffe08000) == 0xce000000) { /* EOR3 */
++			v[rd].q = n.q ^ m.q ^ a.q;
++			return true;
++		}
++		if ((insn & 0xffe08000) == 0xce200000) { /* BCAX */
++			v[rd].q = n.q ^ (m.q & ~a.q);
++			return true;
++		}
++		if ((insn & 0xffe00000) == 0xce800000) { /* XAR */
++			const unsigned imm = (insn >> 10) & 63;
++			t.d[0] = insn_ror(n.d[0] ^ m.d[0], imm);
++			t.d[1] = insn_ror(n.d[1] ^ m.d[1], imm);
++			v[rd] = t;
++			return true;
++		}
++#define SIG1(x) (insn_ror(x, 14) ^ insn_ror(x, 18) ^ insn_ror(x, 41))
++#define SIG0(x) (insn_ror(x, 28) ^ insn_ror(x, 34) ^ insn_ror(x, 39))
++#define sig0(x) (insn_ror(x, 1) ^ insn_ror(x, 8) ^ ((x) >> 7))
++#define sig1(x) (insn_ror(x, 19) ^ insn_ror(x, 61) ^ ((x) >> 6))
++		switch (insn & 0xffe0fc00) {
++		case 0xce608c00: /* RAX1 */
++			t.d[0] = n.d[0] ^ insn_ror(m.d[0], 63);
++			t.d[1] = n.d[1] ^ insn_ror(m.d[1], 63);
++			v[rd] = t;
++			return true;
++		case 0xce608000: { /* SHA512H */
++			t.d[1] = ((m.d[1] & n.d[0]) ^ (~m.d[1] & n.d[1])) + SIG1(m.d[1]) + d.d[1];
++			const uint64_t x = t.d[1] + m.d[0];
++			t.d[0] = ((x & m.d[1]) ^ (~x & n.d[0])) + SIG1(x) + d.d[0];
++			v[rd] = t;
++			return true;
++		}
++		case 0xce608400: /* SHA512H2 */
++			t.d[1] = ((n.d[0] & m.d[1]) ^ (n.d[0] & m.d[0]) ^ (m.d[1] & m.d[0])) + SIG0(m.d[0]) + d.d[1];
++			t.d[0] = ((t.d[1] & m.d[0]) ^ (t.d[1] & m.d[1]) ^ (m.d[1] & m.d[0])) + SIG0(t.d[1]) + d.d[0];
++			v[rd] = t;
++			return true;
++		case 0xce608800: /* SHA512SU1 */
++			t.d[1] = d.d[1] + sig1(n.d[1]) + m.d[1];
++			t.d[0] = d.d[0] + sig1(n.d[0]) + m.d[0];
++			v[rd] = t;
++			return true;
++		}
++		if ((insn & 0xfffffc00) == 0xcec08000) { /* SHA512SU0 */
++			t.d[0] = d.d[0] + sig0(d.d[1]);
++			t.d[1] = d.d[1] + sig0(n.d[0]);
++			v[rd] = t;
++			return true;
++		}
++#undef SIG1
++#undef SIG0
++#undef sig0
++#undef sig1
++		return false;
++	}
++
++	/* MSR DIT, #imm; MSR/MRS DIT, Xt; SB: no such state here, SB is a full barrier instead. */
++	if ((insn & 0xfffff0ff) == 0xd503405f || (insn & 0xffffffe0) == 0xd51b42a0) {
++		return true;
++	}
++	if ((insn & 0xffffffe0) == 0xd53b42a0) {
++		st->set_x = true;
++		st->xreg = rd;
++		st->xval = 0;
++		return true;
++	}
++	if (insn == 0xd50330ff) {
++		__asm__ volatile ("dsb sy\n isb");
++		return true;
++	}
++
++	uint64_t fpcr, fpsr;
++	bool done = true;
++	__asm__ volatile ("mrs %0, fpcr\n mrs %1, fpsr" : "=r"(fpcr), "=r"(fpsr));
++	__asm__ volatile ("msr fpcr, %0\n msr fpsr, %1\n isb" : : "r"((uint64_t)st->fpcr), "r"((uint64_t)st->fpsr));
++
++	const unsigned size = (insn >> 22) & 3;
++	if ((insn & 0xfffffc00) == 0x1e7e0000) {
++		insn_fjcvtzs(st, rd, rn);
++		__asm__ volatile ("msr fpsr, %0" : : "r"((uint64_t)st->fpsr));
++	} else if ((insn & 0xbf20e400) == 0x2e00c400 && size && (q || size != 3)) { /* FCMLA (vector) */
++		insn_fcmla(v, rd, rn, rm, size, (insn >> 11) & 3, q, -1);
++	} else if ((insn & 0xbf009400) == 0x2f001000 && (size == 1 || (size == 2 && q))) { /* FCMLA (by element) */
++		const unsigned h = (insn >> 11) & 1, l = (insn >> 21) & 1;
++		if (size == 1) {
++			done = q || !h;
++			if (done) {
++				insn_fcmla(v, rd, rn, rm, 1, (insn >> 13) & 3, q, (int)(h * 2 + l));
++			}
++		} else {
++			done = !l;
++			if (done) {
++				insn_fcmla(v, rd, rn, rm, 2, (insn >> 13) & 3, q, (int)h);
++			}
++		}
++	} else if ((insn & 0xbf20ec00) == 0x2e00e400 && size && (q || size != 3)) { /* FCADD */
++		const insn_vreg_t n = v[rn], m = v[rm];
++		const uint64_t sign = 1ull << ((8u << size) - 1);
++		const bool r270 = (insn >> 12) & 1;
++		t.q = 0;
++		for (unsigned i = 0; i < (q ? 8u : 4u) >> size; i++) {
++			insn_put(&t, size, 2 * i, insn_fadd(size, insn_get(&n, size, 2 * i), insn_get(&m, size, 2 * i + 1) ^ (r270 ? 0 : sign)));
++			insn_put(&t, size, 2 * i + 1, insn_fadd(size, insn_get(&n, size, 2 * i + 1), insn_get(&m, size, 2 * i) ^ (r270 ? sign : 0)));
++		}
++		v[rd] = t;
++	} else if ((insn & 0xbf60fc00) == 0x0e20ec00 || (insn & 0xbf60fc00) == 0x2e20cc00) { /* FMLAL, FMLAL2, FMLSL, FMLSL2 */
++		insn_fmlal(v, rd, rn, rm, q, (insn >> 29) & 1, (insn >> 23) & 1, -1, st->fpcr);
++	} else if ((insn & 0xbfc0b400) == 0x0f800000 || (insn & 0xbfc0b400) == 0x2f808000) { /* the same by element */
++		const unsigned index = ((insn >> 11) & 1) * 4 + ((insn >> 21) & 1) * 2 + ((insn >> 20) & 1);
++		insn_fmlal(v, rd, rn, rm & 15, q, (insn >> 29) & 1, (insn >> 14) & 1, (int)index, st->fpcr);
++	} else if ((insn & 0xffbe7c00) == 0x1e284000 ) { /* FRINT32Z/X, FRINT64Z/X (scalar) */
++		const unsigned fsize = size == 1 ? 3 : 2;
++		t.q = 0;
++		insn_put(&t, fsize, 0, insn_frintts(fsize, insn_get(&v[rn], fsize, 0), (insn >> 16) & 1 ? 64 : 32, !((insn >> 15) & 1)));
++		v[rd] = t;
++	} else if ((insn & 0x9fbfec00) == 0x0e21e800 && (q || !((insn >> 22) & 1))) { /* the same, vector */
++		const unsigned fsize = (insn >> 22) & 1 ? 3 : 2;
++		const insn_vreg_t n = v[rn];
++		t.q = 0;
++		for (unsigned i = 0; i < (q ? 16u : 8u) >> fsize; i++) {
++			insn_put(&t, fsize, i, insn_frintts(fsize, insn_get(&n, fsize, i), (insn >> 12) & 1 ? 64 : 32, !((insn >> 29) & 1)));
++		}
++		v[rd] = t;
++	} else {
++		done = false;
++	}
++	uint64_t status;
++	__asm__ volatile ("mrs %0, fpsr" : "=r"(status));
++	if (done) {
++		st->fpsr = (uint32_t)status;
++	}
++	__asm__ volatile ("msr fpcr, %0\n msr fpsr, %1" : : "r"(fpcr), "r"(fpsr));
++	return done;
++}
++
++#endif /* _ARM64_INSN_EMULATE_H_ */
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1267,4 +1267,45 @@
+  * ARM64_TODO: For now, we assume this is for undefined instruction exceptions.
+  */
++#include <arm64/insn_emulate.h>
++
++/* Executes an instruction of a newer architecture version on the saved state. */
++static bool
++emulate_undefined_instruction(arm_saved_state_t *state, uint32_t instr)
++{
++	arm_neon_saved_state64_t *ns = neon_state64(&__container_of(state, arm_context_t, ss)->ns);
++	insn_state_t st = {
++		.v = (insn_vreg_t *)&ns->v,
++		.fpcr = ns->fpcr,
++		.fpsr = ns->fpsr,
++	};
++	const bool user = PSR64_IS_USER(get_saved_state_cpsr(state));
++
++	if (!insn_emulate(&st, instr)) {
++		return false;
++	}
++	ns->fpsr = st.fpsr;
++	if (st.set_x && st.xreg < 31) {
++		if (user) {
++			set_user_saved_state_reg(state, st.xreg, st.xval);
++		} else {
++			set_saved_state_reg(state, st.xreg, st.xval);
++		}
++	}
++	if (st.set_nzcv) {
++		const uint32_t cpsr = (get_saved_state_cpsr(state) & 0x0fffffffU) | st.nzcv;
++		if (user) {
++			set_user_saved_state_cpsr(state, cpsr);
++		} else {
++			set_saved_state_cpsr(state, cpsr);
++		}
++	}
++	if (user) {
++		add_user_saved_state_pc(state, 4);
++	} else {
++		add_saved_state_pc(state, 4);
++	}
++	return true;
++}
++
+ static void
+ handle_uncategorized(arm_saved_state_t *state)
+@@ -1277,4 +1318,8 @@
+ 	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
+ 
++	if (!PSR64_IS_USER32(get_saved_state_cpsr(state)) && emulate_undefined_instruction(state, instr)) {
++		return;
++	}
++
+ #if CONFIG_DTRACE
+ 

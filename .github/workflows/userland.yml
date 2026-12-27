@@ -1,0 +1,15 @@
+# Programs for macOS (tools/build-userland.sh) on GitHub's Mac. The result is attached to the run; put it into work/userland.
+name: userland
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install ninja bison flex glslang cmake pkg-config zstd
+      - run: rustup toolchain install 1.98.0 --profile minimal -c rust-src
+      - run: PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" tools/build-userland.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: userland
+          path: work/userland
