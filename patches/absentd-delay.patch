@@ -1,5 +1,5 @@
 The setup assistant and System Settings connect to softwareupdated again the moment a connection is closed, tens of times a second.
-Its stand-in closes a connection only after ten seconds.
+Its stand-in closes a connection only after ten seconds. A block in plain C does not keep the connection alive, so it is retained by hand.
 diff --git a/scripts/absent-service/absentd.c b/scripts/absent-service/absentd.c
 index 1c09157..fd9c968 100644
 --- a/scripts/absent-service/absentd.c
@@ -12,14 +12,15 @@ index 1c09157..fd9c968 100644
  #include <xpc/xpc.h>
  
  static void refuse(const char *name)
-@@ -19,7 +20,9 @@ static void refuse(const char *name)
+@@ -19,7 +20,10 @@ static void refuse(const char *name)
          if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
          xpc_connection_set_event_handler((xpc_connection_t)peer, ^(xpc_object_t event) { (void)event; });
          xpc_connection_activate((xpc_connection_t)peer);
 -        xpc_connection_cancel((xpc_connection_t)peer);
++        xpc_retain(peer);
 +        const char *label = getenv("XPC_SERVICE_NAME");
 +        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, label && strstr(label, "softwareupdated") ? 10 * NSEC_PER_SEC : 0),
-+                       dispatch_get_main_queue(), ^{ xpc_connection_cancel((xpc_connection_t)peer); });
++                       dispatch_get_main_queue(), ^{ xpc_connection_cancel((xpc_connection_t)peer); xpc_release(peer); });
      });
      xpc_connection_activate(listener);
  }

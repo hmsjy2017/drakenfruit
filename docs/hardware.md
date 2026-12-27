@@ -50,7 +50,7 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 - `interrupts` properties in the DTS crash the kernel: IOKit looks for the interrupt parent by `AAPL,phandle`.
 - The kernel memory window, physmap, zones and compressor share 48 GiB of addresses, hence `window-auto=0`.
 - RAM mapped uncached must be Normal NC, not Device (`dram-normal.patch`): otherwise an unaligned access crashes System Information and
-  Terminal.
+  Terminal. `sysctl kern.pmap_wcrt_on_non_dram_count` counts pages that were missed; it should be 0.
 - Caches: Apple cores find dirty lines even on an uncached access, Cortex cores do not. The cache has to be flushed when page attributes
   change (`uncached-flush.patch`), otherwise there are stripes on the screen.
 - X1C cores are used first: `fast-cpus=0xf0` (`fast-cores.patch`). The scheduler fills idle fast cores before slow ones and moves a thread
