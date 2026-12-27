@@ -10,7 +10,9 @@
   26.11. Radxa OS works too. The regular Ubuntu 26.04.1 Desktop arm64 also works, but needs [changes in the BIOS](#regular-ubuntu). Other
   arm64 distributions need either the `apfs` module or headers of the running kernel, so that the installer can build the module. 1 GB of
   free space is enough.
-- **Internet**: 14 GB from Apple and about 1 GB from GitHub.
+- **BIOS**: with Armbian and Radxa OS keep every workaround in Radxa Platform Configuration > Third-party OS Compatibility Settings disabled.
+  With the ones that the regular Ubuntu needs, Armbian had no Ethernet.
+- **Internet**: 14 GB from Apple and about 1 GB from GitHub. Use a cable: the 7.3.6 kernel of Armbian has no driver for the MT7922.
 - **Power supply with a reserve.** Peaks reach 52 W; a 90 W one was used here.
 - **Optional: MediaTek MT7922** (also sold as AMD RZ616) in the M.2 E-key slot, with antennas. No other Wi-Fi module was tested.
 
@@ -19,7 +21,7 @@
 - If it hangs at start, press F2 and open Radxa Platform Configuration > Third-party OS Compatibility Settings. It started here with the
   workarounds for *missing simple-bridge driver*, *missing pwrseq-pcie-m2 driver* and *broken PCIe port node parsing* enabled. Which of them
   matter was not checked one by one. macOS works with them too.
-- On the live system no driver took the two Ethernet ports of the board. Use Wi-Fi or a USB network adapter; in macOS both ports work.
+- With these workarounds Linux does not see the two Ethernet ports of the board. Use Wi-Fi or a USB network adapter; in macOS both ports work.
 - Enable *Support efivars by patching compatible value* in the same menu, or the installer cannot add its boot entry. Without the entry press
   F12 and choose the NVMe drive.
 
