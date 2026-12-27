@@ -48,9 +48,12 @@ settings stay.
 
 ## Apple Account
 
+Signing in to the App Store works. Signing in to iCloud in System Settings does not: it ends with "could not communicate with the server"
+after the password and the code were accepted. There macOS has to prove that it runs on a real Mac, and it cannot.
+
 The system calls itself a Mac mini. Its serial number is derived from the number of the board's processor and does not belong to a real
-Mac. The board cannot produce Secure Enclave signatures, and Apple can see that. Signing in may fail and may get the account blocked, so do
-not use your main one. Creating a new account from the board was refused.
+Mac. The board cannot produce Secure Enclave signatures, and Apple can see that. Signing in may get the account blocked, so do not use your
+main one. Creating a new account from the board was refused.
 
 ## If something goes wrong
 

@@ -1,0 +1,15 @@
+Without this a program that quits while the GPU still works for it crashes: the completion thread locks a mutex that exit() has already
+destroyed. Setup Assistant did so, and loginwindow then ended the first session of a new user.
+diff --git a/scripts/build-adreno-metal-plugin.py b/scripts/build-adreno-metal-plugin.py
+index 2271472..fe7e7b2 100644
+--- a/scripts/build-adreno-metal-plugin.py
++++ b/scripts/build-adreno-metal-plugin.py
+@@ -115,7 +115,7 @@ exe = code_dir / 'NativeAdrenoMetal'
+ # render server's sandbox may refuse to read the list file beside the bundle, and the plugin then primes from this copy (PrimeShaders.h).
+ PRIME_LIST = ROOT / 'build/prime-list.txt'
+ prime_section = [f'-Wl,-sectcreate,__DATA,__primelist,{PRIME_LIST}'] if PRIME_LIST.is_file() and not MACOS else []
+-subprocess.run([*(['xcrun', 'clang++'] + base[2:]), '-std=c++17', '-fobjc-arc', '-Wno-deprecated-declarations', '-bundle',
++subprocess.run([*(['xcrun', 'clang++'] + base[2:]), '-std=c++17', '-fno-c++-static-destructors', '-fobjc-arc', '-Wno-deprecated-declarations', '-bundle',
+                 '-I', ROOT / 'drivers/Adreno740', '-I', ROOT / 'kits/AdrenoPM4', '-I', VULKAN_INCLUDE, '-I', ROOT / 'build/turnip-smoke',
+                 '-x', 'objective-c++', ROOT / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm',
+                 ROOT / 'drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm', '-x', 'none', pm4, BRIDGE,
