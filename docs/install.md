@@ -6,9 +6,10 @@
   with less than 16 GB the installer adapts the memory map and warns you, with more the kernel uses about 15 GiB.
 - **NVMe drive, 128 GB or larger.** It is erased. About 70 GB go to the system volumes and to a build directory that updates need; macOS gets
   the rest, at most 1 TiB.
-- **Linux on a USB stick or a microSD card.** Tested with Armbian 26.11 and Radxa OS for this board and with the regular Ubuntu 26.04.1
-  Desktop arm64 ([notes](#regular-ubuntu)). Other arm64 distributions need either the `apfs` module or headers of the running kernel, so that
-  the installer can build the module. 1 GB of free space is enough.
+- **Linux on a USB stick or a microSD card.** Preferred: [Armbian](https://armbian.com/boards/radxa-dragon-q8b) for this board, tested with
+  26.11. Radxa OS works too. The regular Ubuntu 26.04.1 Desktop arm64 also works, but needs [changes in the BIOS](#regular-ubuntu). Other
+  arm64 distributions need either the `apfs` module or headers of the running kernel, so that the installer can build the module. 1 GB of
+  free space is enough.
 - **Internet**: 14 GB from Apple and about 1 GB from GitHub.
 - **Power supply with a reserve.** Peaks reach 52 W; a 90 W one was used here.
 - **Optional: MediaTek MT7922** (also sold as AMD RZ616) in the M.2 E-key slot, with antennas. No other Wi-Fi module was tested.
@@ -19,8 +20,8 @@
   workarounds for *missing simple-bridge driver*, *missing pwrseq-pcie-m2 driver* and *broken PCIe port node parsing* enabled. Which of them
   matter was not checked one by one. macOS works with them too.
 - On the live system no driver took the two Ethernet ports of the board. Use Wi-Fi or a USB network adapter; in macOS both ports work.
-- It could not write UEFI variables, so the installer could not add its boot entry. *Support efivars by patching compatible value* in the
-  same BIOS menu was disabled; with it enabled this was not tested. Without the entry press F12 and choose the NVMe drive.
+- Enable *Support efivars by patching compatible value* in the same menu, or the installer cannot add its boot entry. Without the entry press
+  F12 and choose the NVMe drive.
 
 ## What the installer does
 

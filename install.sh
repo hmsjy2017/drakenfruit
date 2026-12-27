@@ -84,7 +84,7 @@ check_firmware() {
 
 check_apfs() {
   bold "Checking APFS support"
-  if ! modprobe apfs 2>/dev/null; then
+  if ! grep -qw apfs /proc/filesystems && ! modprobe apfs 2>/dev/null; then
     echo "Building the APFS module (linux-apfs-rw) for kernel $(uname -r)"
     local headers=/lib/modules/$(uname -r)/build src; src=$(mktemp -d -p /var/tmp)   # /run is noexec in Armbian
     command -v make >/dev/null && command -v gcc >/dev/null || packages gcc make || true
@@ -264,7 +264,8 @@ EOF
   prepare; build; write_boot; write_data
   echo "$RELEASE $PROFILE" > "$MNT/disk/release"; cleanup; trap - EXIT
   bold "Done in $(((SECONDS - start) / 60)) minutes."
-  echo "Remove the USB stick or microSD card and restart. The first start takes a little longer."
+  echo "Restart the board, and only then remove the USB stick or microSD card: this Linux still runs from it."
+  echo "The first start of macOS takes a little longer."
   echo "System updates are blocked in macOS: update by running this installer again."
   if [ -z "${YES:-}" ] && confirm "Restart now?"; then systemctl reboot -i 2>/dev/null || reboot; fi
 }

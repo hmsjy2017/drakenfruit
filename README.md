@@ -4,7 +4,7 @@
 
 ## Install
 
-Start any Linux on the board from a USB stick or a microSD card and run:
+Start Linux on the board from a USB stick or a microSD card (preferably [Armbian](https://armbian.com/boards/radxa-dragon-q8b)) and run:
 
     sudo bash -c "$(wget -qO- https://raw.githubusercontent.com/wf1nder/drakenfruit/main/install.sh)"
 
