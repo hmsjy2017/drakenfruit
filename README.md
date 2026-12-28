@@ -36,12 +36,12 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 - **System**: macOS 27.3 with SIP, shutdown and restart; about 20 seconds from the Radxa logo to the desktop
 - **CPU and memory**: all 8 cores, the fast ones first; 15 of 16 GiB
 - **Graphics**: Metal, OpenGL 4.1, WebGL, desktop at 60 fps, screen recording
-- **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), both with hot plug
-- **Sound**: HDMI, USB-C monitors, 3.5 mm headphones and headsets with a microphone, Bluetooth
+- **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), both with hot plug; they sleep when macOS turns the display off
+- **Sound**: HDMI, USB-C monitors, 3.5 mm headphones and headsets with a microphone and buttons, Bluetooth
 - **Ports**: NVMe, USB, both Ethernet ports
 - **Wireless**, with the module above: Wi-Fi, Bluetooth, AirDrop both ways, location and the automatic time zone
 - **App Store** with an Apple Account
-- **Sleep** from the Apple menu and after idle time; a USB keyboard, a mouse or the power button wakes the board. It saves little: 9 W asleep
+- **Sleep** from the Apple menu, by the power button and after idle time; a USB keyboard, a mouse or the power button wakes the board. It saves little: 9 W asleep
 - **Keychain**, on a software key store instead of the Secure Enclave
 
 **Costs more power than Linux** when idle: 10 W against 8 W. Under full load both take up to 45 W ([measurements](docs/benchmarks.md))
@@ -53,7 +53,6 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 - Apple Account in System Settings, and so iCloud, iMessage and FaceTime
 - FileVault, Apple Pay and everything else that needs real hardware keys
 - Protected (FairPlay) video
-- Buttons of a wired headset
 
 > [!NOTE]
 > **Metal here is one huge hack: it is Vulkan underneath.** Apple has no driver for the Adreno GPU, so every Metal call and shader is

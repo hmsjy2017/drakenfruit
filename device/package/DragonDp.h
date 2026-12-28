@@ -13,5 +13,6 @@ unsigned dragon_dp_speed(unsigned connector);
 unsigned dragon_dp_hotplug(void);
 bool dragon_dp_video(void);                                         // after INTF starts
 bool dragon_dp_good(void);                                          // the monitor keeps the link
+void dragon_dp_sleep(void);                                         // the monitor turns itself off, the pixel clock goes on for INTF; dragon_dp_connect() ends it
 void dragon_dp_down(bool unplugged);                                // INTF already stopped
 }

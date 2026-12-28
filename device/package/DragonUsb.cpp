@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
 // USB-DWC3 controllers in host mode: the stock AppleUSBXHCI on top of the state left by UEFI (power, clocks and PHY are already up).
 // The methods come from QcomDwc3 (UniXNU): a subclass of AppleUSBXHCI, 64-bit registers written in halves, an identity table for the SMMU.
+#include "DragonAudioAbi.h"
 #include "OriginalUsbXhciABI.h"
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceMemory.h>
@@ -11,6 +12,7 @@
 #include <IOKit/IOWorkLoop.h>
 #include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
 #include <libkern/OSKextLib.h>
 #include <pexpert/pexpert.h>
 
@@ -291,7 +293,9 @@ extern "C" int armcpu_sleep_register(const void *board);
 
 // The power button is bit 7 of the PON block (slave 0, block 0x13) in the PMIC. The SPMI arbiter raises its interrupt through pin 1 of the PDC.
 static const uint32_t kButtonSpi = 481 + 32;
-static volatile uint32_t *gButton;                                     // the arbiter channel of the PON block
+static volatile uint32_t *gButton, *gButtonReads;                      // the arbiter channels of the PON block
+static bool gButtonDown, gButtonAsleep;
+static thread_call_t gButtonCall;
 static void ponWrite(uint32_t offset, uint32_t bits)
 {
   gButton[4] = bits;                                                   // WDATA0, then CMD: extended write long, one byte
@@ -299,26 +303,51 @@ static void ponWrite(uint32_t offset, uint32_t bits)
   gButton[0] = offset << 4;
   for (unsigned i = 0; i < 1000 && !(gButton[2] & 1); ++i) IODelay(1);
 }
+static bool ponDown()
+{
+  gButtonReads[0] = 1u << 27 | 0x10 << 4;                              // extended read long, one byte: the level now
+  for (unsigned i = 0; i < 1000 && !(gButtonReads[2] & 1); ++i) IODelay(1);
+  return gButtonReads[6] & 0x80;
+}
+// Awake: every edge goes to audio/dragonkeys.c, which presses the power key of macOS.
+static void buttonChanged(thread_call_param_t, thread_call_param_t)
+{
+  ponWrite(0x14, 0x80);
+  const bool down = ponDown();
+  if (gButtonAsleep || down == gButtonDown) return;
+  gButtonDown = down;
+  IOService::getPlatform()->messageClients(iokit_vendor_specific_msg(DRAGON_BUTTON + (down ? 5 : 6)));
+}
+static void buttonInterrupt(void *)
+{
+  gButton[0x108 / 4] = 0x80;
+  thread_call_enter(gButtonCall);
+}
 static void buttonInit()
 {
   volatile uint32_t *core = map(0xc440000, 0x2000), *owner = map(0xc40a000, 0x1000), *pdc = map(0xb220000, 0x1000);
   if (!core || !owner || !pdc || core[0] >> 28 != 5) return;
   for (uint32_t i = 0; i < 512 && !gButton; ++i)
-    if ((core[0x900 / 4 + i] >> 8 & 0xfff) == 0x013 && core[0x900 / 4 + i] >> 24 & 1 && !(owner[0x700 / 4 + i] & 7)) gButton = map(0xc600000 + 0x10000ull * i, 0x1000);
-  IOLog("DragonUsb: power button %s\n", gButton ? "wakes the system" : "belongs to the firmware");
+    if ((core[0x900 / 4 + i] >> 8 & 0xfff) == 0x013 && core[0x900 / 4 + i] >> 24 & 1 && !(owner[0x700 / 4 + i] & 7)) { gButton = map(0xc600000 + 0x10000ull * i, 0x1000); gButtonReads = map(0xe600000 + 0x80ull * i, 0x80); }
+  IOLog("DragonUsb: power button %s\n", gButton ? "found" : "belongs to the firmware");
+  if (!gButtonReads || !(gButtonCall = thread_call_allocate(buttonChanged, nullptr))) gButton = nullptr;
   if (!gButton) return;
   gButton[0x100 / 4] = 0;
   const uint32_t setup[][2] = {{0x11, 0x80}, {0x12, 0x80}, {0x13, 0}, {0x14, 0x80}, {0x15, 0x80}};   // edge, on press, not on release, clear, enable
   for (auto &w : setup) ponWrite(w[0], w[1]);
   rmw(pdc + 0x10 / 4, 0, 1u << 1);
 }
-static void buttonArm(bool on)
+// Asleep only a press counts: the release of the press that asked for sleep must not end it, and the press that ends it is not a key.
+static void buttonArm(bool asleep)
 {
   if (!gButton) return;
   gButton[0x100 / 4] = 0;
+  ponWrite(0x13, asleep ? 0 : 0x80);
   gButton[0x108 / 4] = 0x80;
   ponWrite(0x14, 0x80);
-  gButton[0x100 / 4] = on;
+  if (!asleep) gButtonDown = ponDown();
+  gButtonAsleep = asleep;
+  gButton[0x100 / 4] = 1;
   barrier();
 }
 
@@ -358,7 +387,7 @@ static void wakeSources()
   for (unsigned i = 0; i < 6; ++i) if (gPortRegs[kWake[i].controller]) {
     if (armcpu_spi_attach(kWake[i].intid, false, [](void *) {}, nullptr, nullptr, nullptr) == kIOReturnSuccess) gWakeSpis[i] = kWake[i].intid;
   }
-  if (gButton && armcpu_spi_attach(kButtonSpi, false, [](void *) {}, nullptr, nullptr, nullptr) == kIOReturnSuccess) gWakeSpis[6] = kButtonSpi;
+  if (gButton && armcpu_spi_attach(kButtonSpi, false, buttonInterrupt, nullptr, nullptr, nullptr) == kIOReturnSuccess) gWakeSpis[6] = kButtonSpi;
   armcpu_sleep_register(&board);
 }
 

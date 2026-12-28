@@ -17,6 +17,7 @@ extern "C" void dragon_audio_init(void) __asm__("__GLOBAL__sub_I_DragonAudio.cpp
 extern "C" bool dragon_smmu_stream(uint32_t stream, uint64_t table);
 extern "C" bool dragon_codec_start(IOReturn (*command)(const uint32_t *words, uint32_t count));
 extern "C" unsigned dragon_codec_jack(void);
+extern "C" unsigned dragon_codec_button(void);
 extern "C" unsigned dragon_dp_speed(unsigned connector);
 
 namespace {
@@ -349,7 +350,10 @@ static void startAudio(void *, wait_result_t)
       else {
         gCodec = dragon_codec_start([](const uint32_t *words, uint32_t count) { return command(0x100100f, 2, 2, words, count); });
         gOutputs[DRAGON_AUDIO_MICROPHONE].stream = 0x4005; gOutputs[DRAGON_AUDIO_MICROPHONE].port = 0x4016;
-        for (;; IOSleep(1000)) for (Output &o : gOutputs) {
+        for (;;) { for (unsigned n = 0; n < 20; ++n, IOSleep(50)) if (gJack == 2) if (const unsigned button = dragon_codec_button()) {
+          IOService::getPlatform()->messageClients(iokit_vendor_specific_msg(DRAGON_BUTTON + button));
+        }
+        for (Output &o : gOutputs) {
         if (gCodec && &o == gOutputs) gJack = dragon_codec_jack();
         IOLockLock(gCommand);
         follow(o);
@@ -369,7 +373,7 @@ static void startAudio(void *, wait_result_t)
         service->setProperty("NativeSandboxGrantProcess", "*");
         if (service->attach(IOService::getPlatform()) && service->start(IOService::getPlatform())) service->registerService();
         IOLog("DragonAudio: %s ready\n", o.name);
-        }
+        } }
       }
     }
   }

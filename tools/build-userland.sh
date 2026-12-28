@@ -21,5 +21,5 @@ python3 "$ROOT/tools/make-plugin-trust.py" "$PLUGIN" "$OUT/userland.trust" $("$R
 rm -f "$OUT/userland.addon"
 ADRENO_PLUGIN_DIR=$PLUGIN python3 scripts/make-gpu-addon.py --publish --no-daemon --allow-no-shader-cache --prefix GPUBundles "$OUT/userland.addon"
 python3 scripts/addon-add-dir.py "$OUT/userland.addon" "$OUT/userland.addon" Library/Audio/Plug-Ins/HAL/DragonAudio.driver "$WORK/DragonAudio.driver" \
-  bin "$WORK/absent/bin" bin "$WORK/wifi/bin" Library/LaunchDaemons "$WORK/wifi/daemon" \
+  bin "$WORK/keys/bin" Library/LaunchDaemons "$WORK/keys/daemon" bin "$WORK/absent/bin" bin "$WORK/wifi/bin" Library/LaunchDaemons "$WORK/wifi/daemon" \
   bin "$WORK/bluetooth/own" sbin "$WORK/bluetooth/sbin" lib "$WORK/bluetooth/lib" Library/LaunchDaemons "$WORK/bluetooth/daemon"

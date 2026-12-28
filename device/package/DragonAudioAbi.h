@@ -16,4 +16,5 @@ struct DragonAudioShared {
   volatile uint64_t sample, host;                         // frame that starts the lap and the time the DSP reached it
   volatile uint32_t present;                              // something is connected; a change comes with a message to the clients of the service
 };
+#define DRAGON_BUTTON 16u                                  // message of the platform expert: + 1 play, 2 voice, 3 volume up, 4 volume down (clicks), 5 power down, 6 power up
 enum { DragonAudioStart, DragonAudioStop };

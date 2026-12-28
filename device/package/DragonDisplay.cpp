@@ -41,7 +41,8 @@ OSObject *native_legacy_ioav_timing(const void *data, uint32_t standardType, uin
 void native_legacy_ioav_timing_colors(OSObject *timing, OSArray *colors);
 OSObject *native_legacy_ioav_color(uint32_t standardType, uint32_t depth, uint32_t encoding, uint32_t range, uint32_t eotf, uint32_t colorimetry,
                                    bool, const OSDictionary *, const OSDictionary *, const OSDictionary *, const OSSet *);
-bool native_adreno_fences(uint32_t *submitted, uint32_t *retired);
+bool native_adreno_fences_detail(uint32_t *submitted, uint32_t *retired, uint32_t *detail);
+extern volatile uint32_t native_legacy_panel_off;           // macOS turned the display off
 }
 IOReturn dragonDisplaySendAsyncResult(io_user_reference_t *reference, IOReturn result, io_user_reference_t *args, UInt32 count, IOOptionBits options)
     __asm("__ZN12IOUserClient28sendAsyncResult64WithOptionsEPyiS0_jj");
@@ -366,7 +367,12 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
 
     bool gpuWrote(const OriginalLegacySwapRequest *request) {
         uint32_t submitted = 0, retired = 0;
-        if (!native_adreno_fences(&submitted, &retired)) return true;
+        uint32_t detail[3] = {};
+        if (!native_adreno_fences_detail(&submitted, &retired, detail)) {
+            if (detail[2] != 1) return true;               // no GPU yet
+            fenceTimer->setTimeoutUS(200);                 // busy just now, not finished
+            return false;
+        }
         if (fenceFor != request) { fenceFor = request; fenceTarget = submitted; }
         if (int32_t(retired - fenceTarget) >= 0) { fenceFor = nullptr; return true; }
         fenceTimer->setTimeoutUS(200);
@@ -472,6 +478,16 @@ public:
             static_cast<DragonDisplay *>(owner)->plug(state);
             return kIOReturnSuccess;
         }, this, on ? this : nullptr);
+    }
+
+    // The pipeline has been started again: the last frame, macOS will not draw it anew.
+    void again() {
+        getWorkLoop()->runAction([](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
+            auto *self = static_cast<DragonDisplay *>(owner);
+            const int slot = self->pending >= 0 ? self->pending : self->shown;
+            if (slot >= 0) show(kSecond, gMode.width, gMode.height, self->slots[slot].address, uint32_t(native_legacy_surface_stride(self->slots[slot].surface)));
+            return kIOReturnSuccess;
+        }, this);
     }
 
     bool isMainDisplay() override { return false; }
@@ -763,8 +779,24 @@ void screenFound(IOService *display)
 void screenWatch(IOService *display)
 {
   static bool gone;
-  static unsigned hold, tries;
+  static unsigned hold, tries, looks, off;
   if (!gScreen.base) return;
+  // A black picture keeps the backlight of a monitor on, only the loss of the signal lets it sleep.
+  // Not at once: macOS also blanks the screen for a moment when it changes the mode.
+  if (native_legacy_panel_off) {
+    if (off < 5 && ++off == 5 && !gone && !gScreen.dark) {
+      IOLockLock(gLinkLock);
+      dragon_dp_select(2);
+      dragon_scan_set(0, 0, 0);
+      dragon_dp_sleep();
+      stopPipe(kMain, kHdmi);
+      dragon_dp_down(false);
+      dragon_dp_select(gInterface / 4);
+      IOLockUnlock(gLinkLock);
+      gScreen.dark = true;
+    }
+    if (off == 5) return;
+  } else off = 0;
   IOLockLock(gLinkLock);
   dragon_dp_select(2);
   const unsigned state = dragon_dp_hotplug();
@@ -778,12 +810,13 @@ void screenWatch(IOService *display)
     next = gScreen;
     const bool known = dragon_dp_describe(&next.info, &next.serial);
     // A converter that could not read the EDID in time offers its own, CH7218, and never looks again. The monitor gets time to start first.
-    if ((!known || !strcmp(next.info.mfg, "CHR")) && tries < 4) {
+    if (!known && looks < 10) ++looks;                     // just powered on, it answers in a second
+    else if ((!known || !strcmp(next.info.mfg, "CHR")) && tries < 4) {
       if (tries++) dragon_dp_bridge_reset();
       hold = tries > 1 ? 6 : 12;
     } else {
       other = memcmp(&next.info, &gScreen.info, sizeof next.info) || next.serial != gScreen.serial;
-      tries = 0;
+      tries = looks = 0;
       gone = false;
       if (other || gScreen.dark || !dragon_dp_good()) {
         ShengDpTiming mode = {};
@@ -804,8 +837,36 @@ void screenWatch(IOService *display)
 // There is one external display: it goes to the port where a monitor appeared first; the other waits until the first is released.
 void watch(IOService *primary, DragonDisplay *display, bool up)
 {
+  unsigned off = 0;                                        // like in screenWatch()
+  Port now = {};
   for (;;) {
     screenWatch(primary);
+    if (native_legacy_panel_off) {
+      if (off < 5 && ++off == 5 && up) {
+        IOLockLock(gLinkLock);
+        dragon_dp_sleep();
+        IOLockUnlock(gLinkLock);
+      }
+    } else {
+      if (off == 5 && up) {
+        ShengDpTiming timing = {};
+        ShengDpEdidInfo info;
+        uint32_t serial;
+        IOLockLock(gLinkLock);
+        stopPipe(kSecond, gInterface);
+        bool good = dragon_dp_connect(now.reverse, now.lanes, &info, &serial, &timing) && serial == gSerial && timing.h_active == gMode.width && timing.v_active == gMode.height;
+        if (good) { startPipe(kSecond, gInterface, timing); good = dragon_dp_video(); }
+        IOLockUnlock(gLinkLock);
+        if (good) display->again();
+        else {                                             // another monitor, or none
+          IOLockLock(gLock);
+          gPorts[gInterface / 4] = now;
+          gPorts[gInterface / 4].changed = true;
+          IOLockUnlock(gLock);
+        }
+      }
+      off = 0;
+    }
     IOLockLock(gLock);
     if (!gPorts[0].changed && !gPorts[1].changed && !gPorts[2].changed) {
       uint64_t soon;
@@ -819,6 +880,7 @@ void watch(IOService *primary, DragonDisplay *display, bool up)
     for (unsigned i = 0; i < 3; ++i) {
       const Port &port = ports[i];
       if (!port.changed) continue;
+      if (up && i == gInterface / 4) { if (port.detail) now = port; if (off == 5 && port.detail & 2) continue; }   // a sleeping monitor may drop HPD
       IOLog("DragonDisplay: USB-C %u: mode %u, display %u, lanes %u, reversed %u, interrupt %u\n", i, port.detail, port.display, port.lanes, port.reverse, port.attention);
       if (i < 2 && (!up || i == gInterface / 4)) {
         if (!up) choose(i);
@@ -842,7 +904,7 @@ void watch(IOService *primary, DragonDisplay *display, bool up)
           for (unsigned step = 0; n && step < 10 && !gPorts[i].changed; ++step) IOSleep(100);
           if (gPorts[i].changed) break;
           IOLockLock(gLinkLock);
-          up = linkUp(port);
+          if ((up = linkUp(port))) now = port;
           if (!up) { stopPipe(kSecond, gInterface); dragon_dp_down(false); }
           IOLockUnlock(gLinkLock);
           if (up) display->attached(true);

@@ -178,8 +178,24 @@ extern "C" unsigned dragon_codec_jack(void)
   gControl.write(0x3120, 0x92); gControl.write(0x3015, 0x09); gControl.write(0x3121, 0x16); gControl.write(0x3015, 0x89); gControl.write(0x3120, 0x9a);
   IOSleep(10);
   const int millivolts = gControl.read(0x3126) * 25 / 2;
-  gControl.write(0x3120, 0x82);
   plug = millivolts > 75 && millivolts < 1700 ? 2 : 1;
+  gControl.write(0x3120, plug == 2 ? 0x86 : 0x82);         // DETECTION_DONE: buttons are reported only after it
+  gControl.write(0x3471, 3);                               // the plug going in looked like a button
   IOLog("DragonCodec: jack %u, %d mV\n", plug, millivolts);
   return plug;
+}
+
+// A button of the headset pressed and released since the last call, by the resistance it adds to the microphone line: 1 play, 2 voice, 3 and 4 volume
+// up and down; 0 nothing. The end of the press is reported, because a plug going out also begins like one.
+extern "C" unsigned dragon_codec_button(void)
+{
+  static unsigned button;
+  const int events = gControl.read(0x346e);
+  if (events <= 0 || !(events & 3)) return 0;
+  if (events & 1) button = (gControl.read(0x3019) & 7) + 1;
+  gControl.write(0x3471, uint8_t(events & 3));
+  if (!(events & 2) && !(events & 16)) return 0;
+  const unsigned done = events & 16 || button > 4 ? 0 : button;
+  button = 0;
+  return done;
 }

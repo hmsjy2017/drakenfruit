@@ -24,7 +24,7 @@ Measured on the board in Linux (Radxa OS based on Ubuntu 26.04, kernel 7.0.11-10
 | CPU clocks | EPSS `0x18590000` (L3), `0x18591000` (A78C), `0x18592000` (X1C); the firmware keeps the maximum: 1689, 2438, 2995 MHz |
 | Memory bandwidth | RPMh votes through the apps RSC `0x18220000`+`0xd00`: MC0, SH0, ACV; copying is 1.5 times slower without them |
 | Temperature | TSENS `0xc263000`, `0xc265000` (cores), `0xc251000`, `0xc252000` (GPU) |
-| Fan | not in the Linux device tree; no OS controls it |
+| Fan | not in the Linux device tree; no OS controls it. It stops without the 5 V of GPIO 159 |
 
 The ID registers were read by a kernel module on each of the 8 cores and are identical.
 
@@ -107,6 +107,9 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   (`CHR`); the driver waits and then resets it.
 - macOS follows a new monitor only on a display marked `external`. WindowServer takes the display that registered last as the main one, so
   the USB-C display starts before HDMI. An external display with 10-bit colorimetry crashes WindowServer, so 8-bit is reported.
+- When macOS turns the display off (`native_legacy_panel_off`), the driver tells the monitors to sleep over AUX and stops the links: a black
+  picture would keep the backlight on. The picture is back a second after a key. The power of the HDMI converter stays: GPIO 159 is the common 5 V
+  of the board, and the fan stops with it. Not tested: a real HDMI monitor, only a KVM.
 - A smaller size chosen in System Settings is scaled by macOS, the monitor keeps its native mode.
 - Tested with a capture device whose EDID was switched between 1080p and 1440p, with sound playing and after sleep. Not tested: real monitors
   swapped by hand, a start without a monitor, and a USB-C monitor since this change.
@@ -146,8 +149,10 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   80 Hz is within about 1 dB of Linux.
 - The kernel asks the codec once a second whether something went into the jack or out of it, and tells a headset from headphones by the
   voltage on the microphone line. Headphones and Headset Microphone are shown in macOS only while they are connected.
-- Tested with one headset, which the hardware detected; removal was only simulated in software. Not tested: pulling the plug by hand,
-  headphones without a microphone. The buttons of a headset do nothing.
+- Buttons of a headset short the microphone line through different resistors. The codec latches a press and its number, the kernel looks every
+  50 ms and reports the end of the press, because a plug going out begins like one. The daemon `audio/dragonkeys.c` turns it into a media key
+  of a virtual HID device: play, voice, volume up and down.
+- Tested with one headset, plugged and unplugged by hand. Not tested: headphones without a microphone.
 - The CoreAudio plug-in (`audio/`) writes straight into the ring; timestamps come from the 10 ms periods the DSP has completed.
 
 ## GPU frequency and power
@@ -168,6 +173,9 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 
 ## Sleep
 
+- The power button is the power key of macOS, sent by the same daemon as the buttons of a headset: a short press puts the board to sleep.
+  macOS ignores a press under 0.35 s, so the daemon makes a tap longer. A long
+  press opens the shutdown dialog.
 - Suspend to idle: devices are told to sleep, seven cores are turned off through PSCI, the boot core waits in WFI (ArmCpu of UniXNU,
   `platform-sleep=1`; our part of XNU is `platform-sleep.patch`). `armcpu-edge=1` is required, or the kernel panics before sleep.
 - It takes about 9 W, only 1 W less than an idle desktop: the GPU, the display controller and most clocks stay on. Turning the boot core

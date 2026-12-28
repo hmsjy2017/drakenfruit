@@ -27,7 +27,9 @@ except for ping.
 | MotionMark 1.3.1, Safari, full screen, 2560x1440, 60 fps | 1 344 | no Safari |
 | GravityMark 1.89 (1920x1080, 200 000 asteroids; Metal and Vulkan) | 1 644 (9.8 fps) | 2 290 (13.7 fps) |
 
-- Firefox draws far slower in macOS than in Linux, and far slower than Safari on the same system. The reason was not looked into.
+- Firefox draws far slower in macOS than in Linux and than Safari on the same system, because it uses OpenGL. Here OpenGL is translated to Metal
+  and then to Vulkan, and Apple's part of it makes a new Metal buffer for almost every draw. Each one has to be mapped for the GPU by the
+  kernel: that takes about a third of the time of Firefox's drawing thread, waiting for the GPU to free old ones another seventh.
 - GravityMark stays behind even with the GPU fixed at 690 MHz. Where the rest is lost is not known.
 - MotionMark in Safari is from an earlier build of the same day.
 

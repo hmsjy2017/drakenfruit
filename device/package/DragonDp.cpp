@@ -382,10 +382,11 @@ bool dragon_dp_live(void)
 }
 bool dragon_dp_describe(ShengDpEdidInfo *info, uint32_t *serial)
 {
+  dpcdWrite(0x600, 1);
   dpcdRead(0, gLink->caps, sizeof gLink->caps);
   return describe(info, serial);
 }
-// The converter reads the EDID of a monitor once; it takes a second to come back.
+// The converter reads the EDID of a monitor once; it takes a second to come back. Only for a moment: the same 5 V feed the fan.
 void dragon_dp_bridge_reset(void)
 {
   set(gBridge, 4, 0);
@@ -428,6 +429,7 @@ bool dragon_dp_connect(bool reverse, unsigned lanes, ShengDpEdidInfo *info, uint
   set(gPhy, dpPhy(0x54), 0x1f);
   auxStart();
   IOSleep(20);
+  dpcdWrite(0x600, 1);                        // after dragon_dp_sleep()
   ShengDpDpcdCaps caps;
   if (!dpcdRead(0, gLink->caps, sizeof gLink->caps) || !sheng_dp_dpcd_parse(gLink->caps, &caps)) { IOLog("DragonDp: the monitor does not answer on AUX\n"); return false; }
   if (!describe(info, serial) || !info->mode_count) { IOLog("DragonDp: EDID not read\n"); return false; }
@@ -459,6 +461,13 @@ bool dragon_dp_good(void)
 {
   uint8_t state[6];
   return running(gAt->auxClock) && dpcdRead(0x202, state, 6) && sheng_dp_check_cr(state, uint8_t(gLink->lanes)) && sheng_dp_check_eq(state, uint8_t(gLink->lanes));
+}
+void dragon_dp_sleep(void)
+{
+  dpcdWrite(0x600, 2);
+  set(gDp, kLink + 4, 0x100);                 // PUSH_IDLE
+  IODelay(2000);
+  set(gDp, kLink, get(gDp, kLink) & ~1u);
 }
 void dragon_dp_down(bool unplugged)
 {
