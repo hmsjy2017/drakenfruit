@@ -68,7 +68,7 @@ class Tc956x {
 
   bool findBridge() {
     if (!pcie->attach()) return false;
-    pcie->dbi.update(0x80, 3, 0);   // no ASPM
+    pcie->dbi.update(0x80, 3, 0);   // no ASPM until the bridge is set up
     const struct { uint8_t bus, device; uint32_t buses; } bridges[] = {{1, 0, 0x00050201}, {2, 3, 0x00050502}};
     for (const auto &b : bridges) {
       pcie->select(b.bus, b.device, 0);
@@ -78,6 +78,9 @@ class Tc956x {
       pcie->config.w(0x24, 0x0000fff0);
       pcie->config.update(0x04, 0, 6);
     }
+    if (const uint32_t express = pcie->capability(0x10)) pcie->config.update(express + 0x10, 0, 3);   // sleeping links save 2 W
+    pcie->select(1, 0, 0);
+    pcie->sleepLink(0x404b0000, 0);
     return true;
   }
   bool findController() {
@@ -88,7 +91,10 @@ class Tc956x {
     pcie->config.update(0x04, 6, 0);
     for (unsigned i = 0; i < 3; ++i) { pcie->config.w(0x10 + 8 * i, bars[i]); pcie->config.w(0x14 + 8 * i, 0); }
     pcie->config.update(0x04, 0, 0x406);
-    if (const uint32_t express = pcie->capability(0x10)) pcie->config.update(express + 8, 1u << 11 | 0xf0000, 0);   // snoop for all accesses
+    if (const uint32_t express = pcie->capability(0x10)) {
+      pcie->config.update(express + 8, 1u << 11 | 0xf0000, 0);   // snoop for all accesses
+      pcie->config.update(express + 0x10, 0, 3);
+    }
     return sfr.map(memory, 0x50000) && bridge.map(memory + 0x200000, 0x4000);
   }
   bool attachInterrupt() {

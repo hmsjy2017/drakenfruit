@@ -1,7 +1,7 @@
 # Roadmap
 
-- Idle power: 12 W against 8-9 W in Linux, the reason is not known.
-- Deeper sleep: it takes 10 W now, because the GPU, the display and most clocks stay on. Waking up by the network.
+- Idle power: 10 W against 8 W in Linux. What is left is [known](hardware.md#gpu-frequency-and-power): the GPU, core sleep and Wi-Fi.
+- Deeper sleep: it takes 9 W now, because the GPU, the display and most clocks stay on. Waking up by the network.
 - Fairer and fuller benchmarks, above all against Linux on the same board.
 - Apple Account for the whole system, not only in the App Store.
 - Location and the automatic time zone.

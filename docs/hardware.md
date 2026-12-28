@@ -150,15 +150,19 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   restarted after four minutes, the firmware reported `PON by SMPL`, a power dip. With the governor five minutes of full load stay below
   44 W (CPU 95 C, GPU 60 C). Take a power supply with a reserve; a 90 W one was used here.
 - CPU clusters drop to about 1.5 GHz when idle and return to the maximum within 5 ms (`cpuGovernor()` in `DragonNvme.cpp`).
-- An idle desktop takes about 12 W, Linux 8-9 W. The reason for the rest is not known. Tried, with next to no effect: NVMe power states and
-  ASPM (kept, as in Linux), the GPU turned off (0.7 W), lower votes for memory, buses and power rails, both UFS controllers off, idle USB 3
-  PHYs suspended. Core sleep through PSCI (`CPU_SUSPEND`) did not help in an early build and was not tried again.
+- An idle desktop takes about 10 W, Linux 8 W with the same devices. The PCIe link to the Ethernet bridge has to sleep (L1.2, `sleepLink()` in
+  `DragonPcie.h`): that alone is 1 W.
+- The rest, measured by turning the same things off in Linux or macOS one by one: the GPU stays powered (0.7 W), cores wait in WFI and not in
+  the PSCI state `0x40000004` (0.4 W; the core timer stops there and our XNU has no code for it), the Wi-Fi link never goes to L1 even when
+  allowed, because the module stays awake (0.3 W). Otherwise the clocks that are on are the same as in Linux.
+- Tried, with next to no effect: NVMe power states and ASPM (kept, as in Linux), lower votes for memory, buses and power rails, both UFS
+  controllers off, idle USB 3 PHYs suspended.
 
 ## Sleep
 
 - Suspend to idle: devices are told to sleep, seven cores are turned off through PSCI, the boot core waits in WFI (ArmCpu of UniXNU,
   `platform-sleep=1`; our part of XNU is `platform-sleep.patch`). `armcpu-edge=1` is required, or the kernel panics before sleep.
-- It takes about 10 W, only 2 W less than an idle desktop: the GPU, the display controller and most clocks stay on. Turning the boot core
+- It takes about 9 W, only 1 W less than an idle desktop: the GPU, the display controller and most clocks stay on. Turning the boot core
   off as well (`platform-sleep-psci=0x4100c344`) works but saves nothing measurable, and the timer cannot wake the board then.
 - USB (a key or a mouse) and the power button wake the board in under a second; the network and Bluetooth do not. USB devices ask for it
   through the power event interrupt of DWC3, which needs `SUSPHY` set. The button is bit 7 of the PMIC's PON block: its interrupt goes

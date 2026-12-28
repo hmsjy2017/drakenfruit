@@ -47,6 +47,23 @@ struct DragonPcie {
     return 0;
   }
 
+  static uint32_t extended(const Mmio &device, uint16_t id) {
+    uint32_t at = 0x100;
+    for (unsigned i = 0; at >= 0x100 && i < 48; ++i, at = device.r(at) >> 20) if ((device.r(at) & 0xffff) == id) return at;
+    return 0;
+  }
+  // The link sleeps when idle, down to L1.2 (values of Linux): the port and the device selected in config, the port first.
+  void sleepLink(uint32_t threshold, uint32_t powerOn) const {
+    const uint32_t express = capability(0x10), here = extended(dbi, 0x1e), there = extended(config, 0x1e);
+    if (!express || !here || !there) return;
+    parf.update(0x20, 1u << 5, 0);
+    dbi.update(0x98, 0, 1u << 10); config.update(express + 0x28, 0, 1u << 10);   // latency reports, L1.2 depends on them
+    dbi.w(here + 12, powerOn); config.w(there + 12, powerOn);
+    dbi.w(here + 8, threshold | 0x4600); config.w(there + 8, threshold);
+    dbi.w(here + 8, threshold | 0x460c); config.w(there + 8, threshold | 12);
+    dbi.update(0x80, 3, 2); config.update(express + 0x10, 3, 2);
+  }
+
   // A port left enabled by firmware: DBI and ATU at their usual places, configuration and memory windows.
   bool attach() {
     if (!gcc.map(kGcc, 0x100000)) return false;

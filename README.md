@@ -41,10 +41,10 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 - **Ports**: NVMe, USB, both Ethernet ports
 - **Wireless**, with the module above: Wi-Fi, Bluetooth, AirDrop both ways
 - **App Store** with an Apple Account
-- **Sleep** from the Apple menu and after idle time; a USB keyboard, a mouse or the power button wakes the board. It saves little: 10 W asleep
+- **Sleep** from the Apple menu and after idle time; a USB keyboard, a mouse or the power button wakes the board. It saves little: 9 W asleep
 - **Keychain**, on a software key store instead of the Secure Enclave
 
-**Costs more power than Linux** when idle: 12 W against 8-9 W. Under full load both take up to 45 W ([measurements](docs/benchmarks.md))
+**Costs more power than Linux** when idle: 10 W against 8 W. Under full load both take up to 45 W ([measurements](docs/benchmarks.md))
 
 **Does not work**
 

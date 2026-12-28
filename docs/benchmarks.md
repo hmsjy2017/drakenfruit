@@ -43,7 +43,7 @@ Disk: fio, a 4 GiB file, direct I/O, Netac NV3000 2 TB drive. Small blocks were 
 
 | Mode | macOS | Linux |
 |---|---|---|
-| Idle desktop | 12 W | 8-9 W |
+| Idle desktop | 10 W | 8 W |
 | Full CPU and GPU load | up to 44 W (GPU at 547-690 MHz) | 43-45 W (GPU at 690 MHz, 8 cores) |
-| Asleep | 10 W | not measured |
+| Asleep | 9 W | not measured |
 | Shut down from the menu | 0 W | not measured |
