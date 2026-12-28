@@ -1,6 +1,7 @@
 <p align="center"><img src="docs/img/logo.svg" width="180" alt="Drakenfruit logo: a halved dragon fruit with a dragon's eye"></p>
 <h1 align="center">Drakenfruit</h1>
-<p align="center">macOS 27 on the <a href="https://radxa.com/products/dragon/q8b/">Radxa Dragon Q8B</a>. Native: no virtual machine, no hypervisor.</p>
+<p align="center">macOS 27 on the <a href="https://radxa.com/products/dragon/q8b/">Radxa Dragon Q8B</a>. Native: no virtual machine, no hypervisor.<br>
+Built on <a href="https://github.com/UniXNU/UniXNU">UniXNU</a>, which brings macOS to ARM64 devices that are not made by Apple.</p>
 
 <p align="center"><a href="docs/img/demo.mp4?raw=true"><img src="docs/img/demo.webp" width="800" alt="The board starts, macOS shows the desktop, Safari opens Wikipedia and its window is dragged around"></a><br>
 <sub>From the Radxa logo to Safari in one take, captured from HDMI. Click to download it in 1080p60.</sub></p>
@@ -35,7 +36,7 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 - **System**: macOS 27.3 with SIP, shutdown and restart; about 20 seconds from the Radxa logo to the desktop
 - **CPU and memory**: all 8 cores, the fast ones first; 15 of 16 GiB
 - **Graphics**: Metal, OpenGL 4.1, WebGL, desktop at 60 fps, screen recording
-- **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), with hot plug on USB-C
+- **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), both with hot plug
 - **Sound**: HDMI, USB-C monitors, 3.5 mm output, Bluetooth
 - **Ports**: NVMe, USB, both Ethernet ports
 - **Wireless**, with the module above: Wi-Fi, Bluetooth, AirDrop both ways
@@ -52,7 +53,6 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 - Apple Account in System Settings, and so iCloud, iMessage and FaceTime
 - FileVault, Apple Pay and everything else that needs real hardware keys
 - Protected (FairPlay) video
-- Changing the HDMI mode without a restart
 - Location and the automatic time zone
 - 3.5 mm microphone and jack detection
 

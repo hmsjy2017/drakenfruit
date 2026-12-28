@@ -18,6 +18,7 @@
 extern "C" kmod_info_t g_kernel_kmod_info;
 extern "C" void native_legacy_display_static_init(void) __asm__("__GLOBAL__sub_I_NativeLegacyDisplay.cpp");
 extern "C" IOService *native_legacy_display_allocate(void);
+extern "C" void dragon_display_start(void);
 extern "C" void native_gop_presenter_static_init(void) __asm__("__GLOBAL__sub_I_NativeGOPPresenter.cpp");
 extern "C" IOService *native_gop_presenter_create(void);
 static IOService *pendingLegacyDisplay;
@@ -634,9 +635,10 @@ void native_legacy_display_late_probe(void) {
                     // attached to its real firmware framebuffer memory resource.
                     // No Apple/vendor compatible or panel timing is supplied.
                     displayTreeParent=IORegistryEntry::fromPath("/arm-io",gIODTPlane);
-                    const char type[]="display-subsystem";OSData *data=OSData::withBytes(type,sizeof(type));
+                    const char type[]="ext-display-subsystem";OSData *data=OSData::withBytes(type,sizeof(type));
                     if(displayTreeParent && data && nub->setProperty("device_type",data)) {
-                        nub->setName("gop-display",gIODTPlane);dtAttached=nub->attachToParent(displayTreeParent,gIODTPlane);
+                        nub->setProperty("external",kOSBooleanTrue);
+                        nub->setName("dispext0",gIODTPlane);dtAttached=nub->attachToParent(displayTreeParent,gIODTPlane);
                     }
                     OSSafeReleaseNULL(data);native_legacy_dt_attached=dtAttached;
                 }
@@ -649,6 +651,7 @@ void native_legacy_display_late_probe(void) {
                     } else {if(presenterAttached)presenter->detach(nub);OSSafeReleaseNULL(presenter);}
                 } else {
                     SInt32 score=0;native_legacy_probe_match=(phase!=4 || dtAttached) && display->probe(nub,&score)==display;
+                    if(phase==4)dragon_display_start();
                     if(native_legacy_probe_match)attached=display->attach(nub);
                     if(attached){native_legacy_stage=5;started=display->start(nub);native_legacy_start_result=started;}
                     if(started && phase==4) {

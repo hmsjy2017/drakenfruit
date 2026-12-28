@@ -795,6 +795,16 @@ extern "C" void dragon_gpu_start(void)
     if (kernel_thread_start(start, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }
 
+// Another mode: lines from the start of the sync pulse; no period while there is no picture.
+extern "C" void dragon_scan_set(uint32_t total, uint32_t first, uint64_t period)
+{
+    gScan.period = 0;
+    __asm__ volatile("dmb ish" ::: "memory");
+    gScan.total = total; gScan.first = first; gScan.end = total;
+    __asm__ volatile("dmb ish" ::: "memory");
+    gScan.period = period;
+}
+
 // Last and next display time; 1 - the frame may be copied, 0 - too early, -1 - scanout line unknown.
 // The copy (0.6 ms) is 27 times faster than the beam: started 30 lines before blanking it does not catch it at the bottom, and one that is 2 ms late touches only the top.
 extern "C" int dragon_vblank(uint64_t *last, uint64_t *next)

@@ -15,6 +15,7 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" void dragon_audio_init(void) __asm__("__GLOBAL__sub_I_DragonAudio.cpp");
 extern "C" bool dragon_smmu_stream(uint32_t stream, uint64_t table);
 extern "C" bool dragon_codec_start(IOReturn (*command)(const uint32_t *words, uint32_t count));
+extern "C" unsigned dragon_dp_speed(unsigned connector);
 
 namespace {
 constexpr uint32_t kDone = 0x2001005, kMapped = 0x2001001, kWrite = 0x400100a, kWritten = 0x5001004, kState = 0x1001021, kStateReply = 0x2001007, kSet = 0x2001002;
@@ -172,13 +173,14 @@ void received(void *, const uint8_t *data, uint32_t length)
 void state(void *, int up) { gUp = up; }
 
 // Audio packets in the DP frame and the stream itself (msm_dp_audio_prepare).
+uint32_t recovery(const Output &o) { return 0x80004100 | dragon_dp_speed(o.index) << 4; }   // the sample clock is made from the link clock
 void port(Output &o, bool on)
 {
   if (!o.dp || !live(o)) return;
   static const uint32_t setup[][2] = {{0x628, 0x00100066}, {0x62c, 0x1b800004}, {0x630, 0x67010000}, {0x634, 0x33443517}, {0x640, 0xce020000},
-    {0x644, 0x67010000}, {0x678, 0xd8050000}, {0x67c, 0x00004b0f}, {0x690, 0x71060000}, {0x694, 0x00004b0f}, {0x6a8, 0x84840000}, {0x6ac, 0x3344d71b},
-    {0x610, 0x80004130}};
+    {0x644, 0x67010000}, {0x678, 0xd8050000}, {0x67c, 0x00004b0f}, {0x690, 0x71060000}, {0x694, 0x00004b0f}, {0x6a8, 0x84840000}, {0x6ac, 0x3344d71b}};
   if (on) for (const auto &r : setup) o.dp[r[0] / 4] = r[1];
+  if (on) o.dp[0x610 / 4] = recovery(o);
   o.dp[0x600 / 4] = (o.dp[0x600 / 4] & ~1u) | on;
   __asm__ volatile("dsb sy" ::: "memory");
 }
@@ -324,7 +326,7 @@ static void startAudio(void *, wait_result_t)
         for (;; IOSleep(1000)) for (Output &o : gOutputs) {
         IOLockLock(gCommand);
         follow(o);
-        if (o.registers && o.users && live(o) && !(o.dp[0x600 / 4] & 1)) { closeGraph(o); openGraph(o); }   // the monitor was reconnected during playback
+        if (o.registers && o.users && live(o) && (!(o.dp[0x600 / 4] & 1) || o.dp[0x610 / 4] != recovery(o))) { closeGraph(o); openGraph(o); }   // the monitor was reconnected during playback
         IOLockUnlock(gCommand);
         if (o.published || !live(o)) continue;
         auto *service = OSTypeAlloc(DragonAudio);

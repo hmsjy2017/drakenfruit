@@ -96,8 +96,17 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   blanking: the INTF block of display controller MDSS0 gives the scan line (`dragon_vblank`, `device/patches/display/vblank.patch`).
 - WindowServer counts the next frame from the reported display time, so that time is tied to the scanout. With the end of the copy
   reported instead it was 52 frames per second, not 60.
-- The HDMI mode is the one UEFI has chosen from the EDID at start. Nothing in the kernel handles HDMI hot plug, a new EDID or a mode change:
-  when the EDID was replaced on the fly, the board kept sending the old mode until the restart.
+- UEFI chooses the first HDMI mode. After that `DragonDisplay.cpp` watches HPD, reads the EDID of the new monitor, trains the link again and
+  gives macOS the new list of modes (`device/patches/display/modes.patch`).
+- UEFI leaves the DP link register `+0x50` at 1, which buffers the stream parameters: the new ones read back, but the old mode stays on the
+  wire. Linux has 0 there.
+- HDMI is a DisplayPort converter, Chrontel CH7218A, powered by GPIO 159. If it has not read the EDID of the monitor yet, it gives its own
+  (`CHR`); the driver waits and then resets it.
+- macOS follows a new monitor only on a display marked `external`. WindowServer takes the display that registered last as the main one, so
+  the USB-C display starts before HDMI. An external display with 10-bit colorimetry crashes WindowServer, so 8-bit is reported.
+- A smaller size chosen in System Settings is scaled by macOS, the monitor keeps its native mode.
+- Tested with a capture device whose EDID was switched between 1080p and 1440p, with sound playing and after sleep. Not tested: real monitors
+  swapped by hand, a start without a monitor, and a USB-C monitor since this change.
 
 ## USB-C: the second display
 
@@ -115,6 +124,8 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 - HDMI is DP2 and INTF 6. INTF counts two pixels per clock.
 - The other port: DP1 (`0xae98000`), PHY `0x8903000`, INTF 4, SBU switch on GPIO 47 and 48. macOS has one external display: it goes to the
   port where a monitor appeared first. Sound goes to the same port.
+- The audio clock is recovered from the link clock, so DP register `0x610` depends on the link speed. With a wrong one the sound is distorted
+  or missing.
 - The physical size from the EDID must be reported, otherwise macOS takes the monitor for a TV and asks for the mode every time.
 - The display SMMU table has its own ASID and the TLB is flushed through its context. With a shared ASID there were stripes after
   reconnecting.

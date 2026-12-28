@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Second display: DisplayPort on a USB-C port, pipeline CTL 0, VIG 0 and 1, LM 0 and 1, INTF 0 or 4 (by port). If a monitor is connected at power-on, it is
+// The modes of the HDMI monitor (its frames are copied by NativeLegacyDisplay.cpp), see the end of the file, and the
+// second display: DisplayPort on a USB-C port, pipeline CTL 0, VIG 0 and 1, LM 0 and 1, INTF 0 or 4 (by port). If a monitor is connected at power-on, it is
 // brought up by UEFI, and here it is only switched to WindowServer surfaces without copying. Hot plug and unplug are reported by
 // the ADSP firmware (channel PMIC_RTR_ADSP_APPS), the link is brought up by DragonDp.cpp, the pipeline by startPipe().
 // The display class comes from ShengExternalDisplay.cpp (UniXNU-sheng, 82b9ecf): one mode, no UBWC and no resolution change.
@@ -34,6 +35,8 @@ bool native_legacy_set_refresh_properties(void *display);
 void native_legacy_swap_info_dispatch(void *display, void *blob);
 IOReturn native_legacy_relbufinfo_notify_dispatch(void *display, uint32_t swapID, uint64_t time1, uint64_t time2);
 void native_legacy_hotplug_notify(void *display, uint64_t state);
+void native_legacy_new_screen(void *display, IOMemoryMap *mapping, const PE_Video *video, unsigned index);
+void dragon_scan_set(uint32_t total, uint32_t first, uint64_t period);
 OSObject *native_legacy_ioav_timing(const void *data, uint32_t standardType, uint32_t timingStandard);
 void native_legacy_ioav_timing_colors(OSObject *timing, OSArray *colors);
 OSObject *native_legacy_ioav_color(uint32_t standardType, uint32_t depth, uint32_t encoding, uint32_t range, uint32_t eotf, uint32_t colorimetry,
@@ -45,7 +48,7 @@ IOReturn dragonDisplaySendAsyncResult(io_user_reference_t *reference, IOReturn r
 
 namespace {
 constexpr uint32_t kColor = 200;                            // number of the only color mode
-constexpr unsigned kSlots = 4, kSlotPages = 16384;         // surfaces up to 64 MiB at addresses 1-2 GiB
+constexpr unsigned kSlots = 4, kSlotPages = 16384;         // surfaces up to 64 MiB at addresses 1-2 GiB, one slot more for HDMI
 constexpr uint32_t kIova = 0x40000000;
 
 volatile uint32_t *gDpu;                                   // 0xae01000
@@ -64,7 +67,12 @@ volatile uint32_t *map(uint64_t physical, uint32_t bytes)
   return mapped ? reinterpret_cast<volatile uint32_t *>(mapped->getVirtualAddress()) : nullptr;
 }
 unsigned gInterface;                                       // INTF 0 or 4: USB-C port 0 or 1
-volatile uint32_t &timing0(uint32_t at) { return gDpu[(0x34000 + gInterface * 0x1000 + at) / 4]; }
+// A pipeline draws the screen as two halves.
+const struct Pipe { uint32_t planes, mixers, merge, control, layers[2][2], pingpong, planeBit, fetch, mixerBits, mergeBit; }
+  kSecond = {0x4000, 0x44000, 0x4e004, 0x15000, {{0, 0x1000005}, {4, 0x1000028}}, 0, 0, 16, 3 << 6, 1},              // VIG 0, 1, LM 0, 1, CTL 0
+  kMain = {0x24000, 0x48000, 0x50004, 0x19000, {{0x10, 0x1140000}, {0x24, 0x1a00000}}, 4, 11, 0, 1 << 10 | 1 << 20, 4};   // DMA 0, 1, LM 4, 5, CTL 4
+volatile uint32_t &timer(unsigned interface, uint32_t at) { return gDpu[(0x34000 + interface * 0x1000 + at) / 4]; }
+volatile uint32_t &timing0(uint32_t at) { return timer(gInterface, at); }
 void clean(const void *data, size_t bytes)
 {
   for (size_t i = 0; i < bytes; i += 64) __asm__ volatile("dc cvac, %0" :: "r"(static_cast<const char *>(data) + i) : "memory");
@@ -101,57 +109,58 @@ uint32_t mapSlot(unsigned slot, IOMemoryDescriptor *memory)
 }
 
 // The UEFI pipeline scales 1920x1080 with two planes, half a screen each; here they show the surface pixel for pixel.
-void show(uint32_t address, uint32_t stride)
+void show(const Pipe &pipe, uint32_t width, uint32_t height, uint32_t address, uint32_t stride)
 {
-  const uint32_t half = gMode.width / 2, size = gMode.height << 16 | half;
+  const uint32_t half = width / 2, size = height << 16 | half;
   for (unsigned i = 0; i < 2; ++i) {
-    volatile uint32_t *plane = gDpu + (0x4000 + i * 0x2000) / 4;
+    volatile uint32_t *plane = gDpu + (pipe.planes + i * 0x2000) / 4;
     plane[0] = size; plane[8 / 4] = i * half;
     for (uint32_t at = 0x108; at <= 0x128; at += 0x10) plane[at / 4] = size;
-    plane[0xa04 / 4] = 0;                                  // no scaling
+    if (&pipe == &kSecond) plane[0xa04 / 4] = 0;           // no scaling; the planes of HDMI cannot scale
     plane[0x30 / 4] = 0x237ff;
     plane[0x14 / 4] = address; plane[0x24 / 4] = stride;
   }
   __asm__ volatile("dsb sy" ::: "memory");
-  gDpu[0x15018 / 4] = 3;                                   // CTL_0_FLUSH: VIG 0 and 1, from the next blanking
+  gDpu[(pipe.control + 0x18) / 4] = 3 << pipe.planeBit;    // CTL_FLUSH: both planes, from the next blanking
   __asm__ volatile("dsb sy" ::: "memory");
 }
 
 // Pipeline from scratch for a monitor connected on the fly; black until the first frame. The values are those set by UEFI.
-void startPipe(const ShengDpTiming &timing)
+void startPipe(const Pipe &pipe, unsigned interface, const ShengDpTiming &timing)
 {
   ShengDpDpuPlan plan;
   sheng_dp_dpu_plan_mode(&timing, &plan);
   const uint32_t half = plan.width / 2, size = plan.height << 16 | half;
-  timing0(0) = 0;
+  timer(interface, 0) = 0;
   for (unsigned i = 0; i < 2; ++i) {
-    volatile uint32_t *plane = gDpu + (0x4000 + i * 0x2000) / 4, *mixer = gDpu + (0x44000 + i * 0x1000) / 4;
+    volatile uint32_t *plane = gDpu + (pipe.planes + i * 0x2000) / 4, *mixer = gDpu + (pipe.mixers + i * 0x1000) / 4;
     plane[0] = size; plane[0xc / 4] = size; plane[8 / 4] = i * half; plane[0x10 / 4] = i * half;
     for (uint32_t at = 0x100; at <= 0x120; at += 0x10) { plane[at / 4] = 0; plane[at / 4 + 1] = 0; plane[at / 4 + 2] = size; }
     plane[0x30 / 4] = 0x6237ff; plane[0x34 / 4] = 0x3020001; plane[0x38 / 4] = 0x80000000; plane[0x3c / 4] = 0;   // black fill
-    plane[0xa04 / 4] = 0;
+    if (&pipe == &kSecond) plane[0xa04 / 4] = 0;
+    else if (i) for (uint32_t at = 0x44; at <= 0x78; at += 4) plane[at / 4] = gDpu[(pipe.planes + at) / 4];   // the firmware has set up only the first one
     mixer[0] = i << 31; mixer[1] = size;
     for (uint32_t at = 0x20; at <= 0x98; at += 0x18) { mixer[at / 4] = 0x400; mixer[at / 4 + 1] = 0xff0000; }
   }
-  gDpu[0x4e004 / 4] = 3;                                   // MERGE_3D_0: halves side by side
-  const uint32_t values[][2] = {{0x25c, 0xf0000}, {4, 0x800000}, {8, plan.hsync_ctl}, {0xc, plan.vsync_per_f0}, {0x14, plan.vsync_pw_f0}, {0x1c, plan.disp_vstart_f0},
+  gDpu[pipe.merge / 4] = 3;                                // MERGE_3D: halves side by side
+  const uint32_t values[][2] = {{0x25c, 0xf0000 | pipe.pingpong}, {4, 0x800000}, {8, plan.hsync_ctl}, {0xc, plan.vsync_per_f0}, {0x14, plan.vsync_pw_f0}, {0x1c, plan.disp_vstart_f0},
     {0x24, plan.disp_vend_f0}, {0x2c, 0}, {0x34, 0}, {0x3c, plan.disp_hctl}, {0x40, 0}, {0x50, plan.pol_ctl}, {0x60, 0x111}, {0x64, plan.disp_hctl}, {0x8c, 0x11}, {0x90, 0x2100}};
-  for (const auto &v : values) timing0(v[0]) = v[1];
-  const uint32_t control[][2] = {{0, 0x1000005}, {4, 0x1000028}, {0x14, 0xf0000000}, {0xe4, 1}, {0xf4, 1u << gInterface}, {0xfc, 0x30000}, {0x134, 1u << gInterface}, {0x100, 1}, {0x110, 1u << gInterface},
-    {0x18, 1u << 31 | 1 << 23 | 1 << 17 | 3 << 6 | 3}, {0x1c, 1}};
-  for (const auto &v : control) gDpu[(0x15000 + v[0]) / 4] = v[1];
+  for (const auto &v : values) timer(interface, v[0]) = v[1];
+  const uint32_t control[][2] = {{pipe.layers[0][0], pipe.layers[0][1]}, {pipe.layers[1][0], pipe.layers[1][1]}, {0x14, 0xf0000000}, {0xe4, pipe.mergeBit}, {0xf4, 1u << interface}, {0xfc, 3u << pipe.fetch}, {0x134, 1u << interface}, {0x100, pipe.mergeBit}, {0x110, 1u << interface},
+    {0x18, 1u << 31 | 1 << 23 | 1 << 17 | pipe.mixerBits | 3 << pipe.planeBit}, {0x1c, 1}};
+  for (const auto &v : control) gDpu[(pipe.control + v[0]) / 4] = v[1];
   __asm__ volatile("dsb sy" ::: "memory");
-  timing0(0) = 1;
+  timer(interface, 0) = 1;
   __asm__ volatile("dsb sy" ::: "memory");
 }
-void stopPipe()
+void stopPipe(const Pipe &pipe, unsigned interface)
 {
-  timing0(0) = 0;
+  timer(interface, 0) = 0;
   __asm__ volatile("dsb sy" ::: "memory");
   IOSleep(40);                                             // the current frame is still being read
-  const uint32_t control[][2] = {{0, 0}, {4, 0}, {0xe4, 0}, {0xf4, 0}, {0xfc, 0}, {0x134, 0}, {0x100, 1}, {0x110, 1u << gInterface}, {0x18, 1u << 31 | 1 << 23 | 1 << 17 | 3 << 6 | 3}};
-  for (const auto &v : control) gDpu[(0x15000 + v[0]) / 4] = v[1];
-  timing0(0x25c) = 0xf000f;
+  const uint32_t control[][2] = {{pipe.layers[0][0], 0}, {pipe.layers[1][0], 0}, {0xe4, 0}, {0xf4, 0}, {0xfc, 0}, {0x134, 0}, {0x100, pipe.mergeBit}, {0x110, 1u << interface}, {0x18, 1u << 31 | 1 << 23 | 1 << 17 | pipe.mixerBits | 3 << pipe.planeBit}};
+  for (const auto &v : control) gDpu[(pipe.control + v[0]) / 4] = v[1];
+  timer(interface, 0x25c) = 0xf000f;
   __asm__ volatile("dsb sy" ::: "memory");
 }
 // INTF counts two pixels per clock.
@@ -398,7 +407,7 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
             for (const OriginalLegacySwapRequest *request; (request = pendingSwapRequest()) && activateOnlyPendingSwap(request);) IOMobileFramebufferLegacy::completeCurrentSwap();
             clearValidated();
             transferred = false;
-            stopPipe();
+            stopPipe(kSecond, gInterface);
             shown = pending = -1;
             for (Slot &slot : slots) {
                 if (slot.surface) { slot.memory->complete(); slot.memory->release(); slot.surface->release(); }
@@ -426,7 +435,7 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
         latchFrame = timing0(0xac);
         pending = slot;
         latchRequest = request;
-        show(slots[slot].address, uint32_t(native_legacy_surface_stride(surface)));
+        show(kSecond, gMode.width, gMode.height, slots[slot].address, uint32_t(native_legacy_surface_stride(surface)));
         arm();
     }
 
@@ -670,20 +679,139 @@ void channelReceive(void *, const uint8_t *data, uint32_t length)
 void choose(unsigned connector) { gInterface = connector * 4; dragon_dp_select(connector); }
 bool linkUp(const Port &port)
 {
-  ShengDpTiming timing;
+  ShengDpTiming timing = {};
   if (!dragon_dp_connect(port.reverse, port.lanes, &gInfo, &gSerial, &timing)) return false;
-  startPipe(timing);
+  startPipe(kSecond, gInterface, timing);
   if (!dragon_dp_video()) return false;
   ++gTiming;
   return readMode();
 }
 
+// ---- HDMI: the main screen, INTF 6 ----
+constexpr unsigned kHdmi = 6;
+struct Screen { ShengDpEdidInfo info; uint32_t serial; unsigned now; uint64_t base, bytes; IOBufferMemoryDescriptor *memory; bool dark; } gScreen;
+IOLock *gLinkLock;                                         // DragonDp.cpp works with one port at a time
+
+// Brings up the link and the pipeline in the wanted mode, or in the best one if the monitor does not have it.
+IOMemoryMap *screenUp(ShengDpTiming mode, Screen *to, PE_Video *video)
+{
+  dragon_scan_set(0, 0, 0);
+  stopPipe(kMain, kHdmi);
+  dragon_dp_down(false);
+  if (!dragon_dp_connect(false, 4, &to->info, &to->serial, &mode)) return nullptr;
+  const uint32_t stride = (mode.h_active * 4 + 255) & ~255u;
+  const uint64_t bytes = uint64_t(stride) * mode.v_active;
+  const ShengDpTiming &old = gScreen.info.modes[gScreen.now];
+  const bool same = gScreen.info.mode_count && old.h_active == mode.h_active && old.v_active == mode.v_active;   // macOS will not draw it again
+  uint32_t address = uint32_t(to->base);
+  IOMemoryDescriptor *memory = nullptr;
+  if (bytes <= to->bytes) memory = IODeviceMemory::withRange(to->base, bytes);
+  else {                                                   // more than the firmware has set aside
+    IOBufferMemoryDescriptor *own = same && gScreen.memory ? gScreen.memory : IOBufferMemoryDescriptor::withOptions(IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMapInhibitCache), bytes, 16384);
+    if (own && ((own != gScreen.memory && own->prepare() != kIOReturnSuccess) || !(address = mapSlot(kSlots, own)))) {
+      if (own != gScreen.memory) own->release();
+      return nullptr;
+    }
+    if (own) own->retain();
+    if (own != gScreen.memory) {
+      if (gScreen.memory) { gScreen.memory->complete(); gScreen.memory->release(); }
+      gScreen.memory = own;
+    }
+    memory = own;
+  }
+  IOMemoryMap *mapped = memory ? memory->map(kIOMapAnywhere | kIOMapInhibitCache) : nullptr;
+  OSSafeReleaseNULL(memory);
+  if (!mapped) return nullptr;
+  auto *pixels = reinterpret_cast<volatile uint64_t *>(mapped->getVirtualAddress());
+  for (uint64_t i = 0; !same && i < bytes / 8; ++i) pixels[i] = 0;
+  *video = {};
+  video->v_baseAddr = mapped->getPhysicalAddress(); video->v_rowBytes = stride; video->v_width = mode.h_active; video->v_height = mode.v_active;
+  video->v_depth = 32; video->v_display = 1;
+  startPipe(kMain, kHdmi, mode);
+  if (!dragon_dp_video()) { mapped->release(); return nullptr; }
+  show(kMain, mode.h_active, mode.v_active, address, stride);
+  const uint32_t across = mode.h_active + mode.h_blank, down = mode.v_active + mode.v_blank;
+  dragon_scan_set(down, mode.v_blank - mode.v_front_porch, uint64_t(across) * down * 24000 / mode.pixel_clock_khz);
+  to->now = unsigned(IOMax(0, sheng_dp_find_mode(to->info.modes, to->info.mode_count, &mode)));
+  IOLog("DragonDisplay: HDMI %s, %ux%u, %u Hz\n", to->info.name, mode.h_active, mode.v_active, mode.refresh_hz);
+  return mapped;
+}
+
+// What the firmware has brought up.
+void screenFound(IOService *display)
+{
+  PE_Video video = {};
+  if (PE_current_console(&video) || !video.v_baseAddr) return;
+  gScreen.base = video.v_baseAddr; gScreen.bytes = video.v_rowBytes * video.v_height;
+  dragon_dp_select(2);
+  if (dragon_dp_live() && dragon_dp_describe(&gScreen.info, &gScreen.serial)) {
+    const uint32_t line = timer(kHdmi, 8) >> 16, frame = line ? timer(kHdmi, 0xc) / line : 0;
+    unsigned now = gScreen.info.mode_count;
+    for (unsigned i = 0; i < gScreen.info.mode_count; ++i) {
+      const ShengDpTiming &m = gScreen.info.modes[i];
+      if (m.h_active == video.v_width && m.v_active == video.v_height && m.h_active + m.h_blank == line * 2 && uint32_t(m.v_active + m.v_blank) == frame && (now == gScreen.info.mode_count || m.refresh_hz == 60)) now = i;
+    }
+    IOLog("DragonDisplay: HDMI %s, %u modes, now %u\n", gScreen.info.name, gScreen.info.mode_count, now);
+    if (now == gScreen.info.mode_count) gScreen.info.mode_count = 0;   // not a mode of the monitor: it stays as it is until the next one
+    else { gScreen.now = now; native_legacy_new_screen(display, nullptr, nullptr, now); }
+  }
+  (void)dragon_dp_hotplug();
+  dragon_dp_select(gInterface / 4);
+}
+
+// Called several times a second. Without a monitor the screen stays as it was, so windows do not move.
+void screenWatch(IOService *display)
+{
+  static bool gone;
+  static unsigned hold, tries;
+  if (!gScreen.base) return;
+  IOLockLock(gLinkLock);
+  dragon_dp_select(2);
+  const unsigned state = dragon_dp_hotplug();
+  IOMemoryMap *mapped = nullptr;
+  PE_Video video;
+  bool other = false;
+  if (state != 1) gone = true;
+  else if (hold) --hold;
+  else if (gone || gScreen.dark) {                         // quiet since the last look
+    static Screen next;
+    next = gScreen;
+    const bool known = dragon_dp_describe(&next.info, &next.serial);
+    // A converter that could not read the EDID in time offers its own, CH7218, and never looks again. The monitor gets time to start first.
+    if ((!known || !strcmp(next.info.mfg, "CHR")) && tries < 4) {
+      if (tries++) dragon_dp_bridge_reset();
+      hold = tries > 1 ? 6 : 12;
+    } else {
+      other = memcmp(&next.info, &gScreen.info, sizeof next.info) || next.serial != gScreen.serial;
+      tries = 0;
+      gone = false;
+      if (other || gScreen.dark || !dragon_dp_good()) {
+        ShengDpTiming mode = {};
+        if (!other) mode = gScreen.info.modes[gScreen.now];
+        mapped = screenUp(mode, &next, &video);
+        next.dark = !mapped; next.memory = gScreen.memory;
+        if (mapped) gScreen = next;
+        else { gScreen.dark = true; hold = 6; }
+      }
+    }
+  }
+  dragon_dp_select(gInterface / 4);
+  IOLockUnlock(gLinkLock);
+  if (mapped && other) native_legacy_new_screen(display, mapped, &video, gScreen.now);
+  else OSSafeReleaseNULL(mapped);                          // the same memory and mode
+}
+
 // There is one external display: it goes to the port where a monitor appeared first; the other waits until the first is released.
-void watch(DragonDisplay *display, bool up)
+void watch(IOService *primary, DragonDisplay *display, bool up)
 {
   for (;;) {
+    screenWatch(primary);
     IOLockLock(gLock);
-    while (!gPorts[0].changed && !gPorts[1].changed && !gPorts[2].changed) IOLockSleep(gLock, gPorts, THREAD_UNINT);
+    if (!gPorts[0].changed && !gPorts[1].changed && !gPorts[2].changed) {
+      uint64_t soon;
+      clock_interval_to_deadline(300, kMillisecondScale, &soon);
+      IOLockSleepDeadline(gLock, gPorts, soon, THREAD_UNINT);
+    }
     Port ports[3];
     memcpy(ports, gPorts, sizeof ports);
     for (Port &port : gPorts) port.changed = false;
@@ -695,10 +823,14 @@ void watch(DragonDisplay *display, bool up)
       if (i < 2 && (!up || i == gInterface / 4)) {
         if (!up) choose(i);
         bool good = up && port.display;
+        IOLockLock(gLinkLock);
         for (unsigned n = 0; good && !(good = dragon_dp_good()) && n < 4; ++n) { IOSleep(50); good = true; }
+        IOLockUnlock(gLinkLock);
         if (up && !good) {
           display->attached(false);
+          IOLockLock(gLinkLock);
           dragon_dp_down(!port.display);
+          IOLockUnlock(gLinkLock);
           up = false;
           IOLockLock(gLock);
           if (gPorts[!i].display) gPorts[!i].changed = true;
@@ -709,9 +841,11 @@ void watch(DragonDisplay *display, bool up)
         for (unsigned n = !port.display; !up && n < tries && !gPorts[i].changed; ++n) {
           for (unsigned step = 0; n && step < 10 && !gPorts[i].changed; ++step) IOSleep(100);
           if (gPorts[i].changed) break;
+          IOLockLock(gLinkLock);
           up = linkUp(port);
+          if (!up) { stopPipe(kSecond, gInterface); dragon_dp_down(false); }
+          IOLockUnlock(gLinkLock);
           if (up) display->attached(true);
-          else { stopPipe(); dragon_dp_down(false); }
         }
       }
       request(0x11, i);
@@ -720,45 +854,79 @@ void watch(DragonDisplay *display, bool up)
 }
 }
 
+extern "C" unsigned native_legacy_refresh_hz(void) { return gScreen.info.mode_count ? gScreen.info.modes[gScreen.now].refresh_hz : 60; }
+extern "C" unsigned dragon_screen_mode(unsigned index, uint32_t timing[10])
+{
+  if (index < gScreen.info.mode_count) {
+    const ShengDpTiming &m = gScreen.info.modes[index];
+    const uint32_t across = m.h_active + m.h_blank, down = m.v_active + m.v_blank;
+    const uint32_t values[10] = {m.h_active, m.v_active, across, down, m.h_sync_width, uint32_t(m.h_blank - m.h_front_porch - m.h_sync_width), m.v_sync_width,
+      uint32_t(m.v_blank - m.v_front_porch - m.v_sync_width), uint32_t((uint64_t(m.pixel_clock_khz) * 1000 << 16) / (uint64_t(across) * down)), m.pixel_clock_khz * 1000};
+    memcpy(timing, values, sizeof values);
+  }
+  return gScreen.info.mode_count;
+}
+extern "C" IOMemoryMap *dragon_screen_set(unsigned index, PE_Video *video)
+{
+  IOLockLock(gLinkLock);
+  dragon_dp_select(2);
+  static Screen next;
+  next = gScreen;
+  IOMemoryMap *mapped = screenUp(gScreen.info.modes[index], &next, video);
+  gScreen.dark = !mapped;                                  // screenWatch() brings it back
+  if (mapped) gScreen.now = index;
+  dragon_dp_select(gInterface / 4);
+  IOLockUnlock(gLinkLock);
+  return mapped;
+}
+
+static DragonDisplay *gDisplay;
+static bool gUp;
+// macOS numbers displays from the last one registered, and the login screen needs the first to be on: this one goes in before HDMI.
+extern "C" void dragon_display_start(void)
+{
+  gDpu = map(0xae01000, 0x90000);
+  uint64_t pagesPhysical = 0;
+  gTable = allocate(16384, &gTablePhysical);
+  gPages = allocate((kSlots + 1) * kSlotPages * 8, &pagesPhysical);
+  void *handle = gDpu && gTable && gPages && dragon_dp_map() ? OSMetaClass::preModLoad(g_kernel_kmod_info.name) : nullptr;
+  if (!handle) return;
+  bool live = false;                                       // the firmware already drives the external monitor through CTL 0
+  for (unsigned i = 0; i < 2 && !live; ++i) { choose(i); live = dragon_dp_live() && timing0(0) & 1 && gDpu[0x150f4 / 4] == 1u << gInterface; }
+  if (live) dragon_dp_describe(&gInfo, &gSerial);
+  gUp = live && readMode();
+  for (uint64_t i = 2; i < 64; ++i) gTable[i] = i << 30 | 1ull << 10 | 3ull << 8 | 1ull << 6 | 1;   // the UEFI buffer, mapped one to one
+  gTable[1] = (gTablePhysical + 4096) | 3;
+  for (unsigned i = 0; i < (kSlots + 1) * kSlotPages / 512; ++i) gTable[512 + i] = (pagesPhysical + i * 4096) | 3;
+  clean(gTable, 16384);
+  dragon_display_init();
+  IOService *parent = IOService::getResourceService();
+  IORegistryEntry *tree = IORegistryEntry::fromPath("/arm-io", gIODTPlane);
+  IOService *nub = OSMetaClass::postModLoad(handle) == kOSReturnSuccess ? new IOService : nullptr;
+  DragonDisplay *display = nub ? new DragonDisplay : nullptr;
+  const char type[] = "ext-display-subsystem";
+  SInt32 score = 0;
+  bool ok = display && tree && dragon_smmu_stream(0x04021000, gTablePhysical) && nub->init() && display->init() && nub->attach(parent) && nub->start(parent);
+  if (ok) {
+    nub->setName("DragonFramebuffer");
+    nub->setProperty("device_type", const_cast<char *>(type), sizeof type);
+    nub->setProperty("external", kOSBooleanTrue);
+    nub->setName("dispext1", gIODTPlane);
+    ok = nub->attachToParent(tree, gIODTPlane) && display->probe(nub, &score) == display && display->attach(nub) && display->start(nub);
+  }
+  if (ok) gDisplay = display;
+  IOLog("DragonDisplay: %s, monitor %s\n", ok ? "second display published" : "not started", gUp ? "connected" : "not connected");
+}
+
 static void startDisplay(void *, wait_result_t)
 {
   OSDictionary *matching = IOService::serviceMatching("NativeLegacyDisplay");
   IOService *primary = IOService::waitForMatchingService(matching, 60ull * NSEC_PER_SEC);
   OSSafeReleaseNULL(matching);
-  gDpu = map(0xae01000, 0x90000);
-  uint64_t pagesPhysical = 0;
-  gTable = allocate(16384, &gTablePhysical);
-  gPages = allocate(kSlots * kSlotPages * 8, &pagesPhysical);
-  void *handle = primary && gDpu && gTable && gPages && dragon_dp_map() ? OSMetaClass::preModLoad(g_kernel_kmod_info.name) : nullptr;
-  if (handle) {
-    bool live = false;                                      // the firmware already drives the external monitor through CTL 0
-    for (unsigned i = 0; i < 2 && !live; ++i) { choose(i); live = dragon_dp_live() && timing0(0) & 1 && gDpu[0x150f4 / 4] == 1u << gInterface; }
-    if (live) dragon_dp_describe(&gInfo, &gSerial);
-    const bool up = live && readMode();
-    for (uint64_t i = 2; i < 64; ++i) gTable[i] = i << 30 | 1ull << 10 | 3ull << 8 | 1ull << 6 | 1;   // the UEFI buffer, mapped one to one
-    gTable[1] = (gTablePhysical + 4096) | 3;
-    for (unsigned i = 0; i < kSlots * kSlotPages / 512; ++i) gTable[512 + i] = (pagesPhysical + i * 4096) | 3;
-    clean(gTable, 16384);
-    dragon_display_init();
-    IOService *parent = IOService::getResourceService();
-    IORegistryEntry *tree = IORegistryEntry::fromPath("/arm-io", gIODTPlane);
-    IOService *nub = OSMetaClass::postModLoad(handle) == kOSReturnSuccess ? new IOService : nullptr;
-    DragonDisplay *display = nub ? new DragonDisplay : nullptr;
-    const char type[] = "ext-display-subsystem";
-    SInt32 score = 0;
-    bool ok = display && tree && dragon_smmu_stream(0x04021000, gTablePhysical) && nub->init() && display->init() && nub->attach(parent) && nub->start(parent);
-    if (ok) {
-      nub->setName("DragonFramebuffer");
-      nub->setProperty("device_type", const_cast<char *>(type), sizeof type);
-      nub->setProperty("external", kOSBooleanTrue);
-      nub->setName("dispext0", gIODTPlane);
-      ok = nub->attachToParent(tree, gIODTPlane) && display->probe(nub, &score) == display && display->attach(nub) && display->start(nub);
-    }
-    IOLog("DragonDisplay: %s, monitor %s\n", ok ? "second display published" : "not started", up ? "connected" : "not connected");
-    if (ok) {
-      if (up) display->attached(true);
-      watch(display, up);
-    }
+  if (primary && gDisplay) {
+    screenFound(primary);
+    if (gUp) gDisplay->attached(true);
+    watch(primary, gDisplay, gUp);
   }
   thread_terminate(current_thread());
 }
@@ -768,6 +936,7 @@ extern "C" void dragon_display_probe(void)
   static const ShengAdspClient client = {channelState, channelReceive};
   // before the ADSP starts: it opens the channel, and only once
   gLock = IOLockAlloc();
+  gLinkLock = IOLockAlloc();
   gChannel = sheng_adsp_channel("PMIC_RTR_ADSP_APPS", 512, 5, 0, &client, nullptr);
   thread_t thread = nullptr;
   if (kernel_thread_start(startDisplay, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);

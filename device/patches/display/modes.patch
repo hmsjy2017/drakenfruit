@@ -1,0 +1,129 @@
+The modes of the monitor from its EDID instead of the one the firmware has chosen, switching between them and another monitor on the fly. The
+display controller is programmed by DragonDisplay.cpp; here the size, the scanout memory and what macOS is told change.
+
+--- a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
++++ b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+@@ -564,2 +564,9 @@
+ static constexpr uint64_t kDisplayColorID=100,kDisplayTimingID=1000;
++// DragonDisplay.cpp: how many modes the monitor has, and one of them: width, height, whole line and frame, sync and back porch across, then
++// down, rate in 1/65536 Hz, clock in Hz; switching to a mode, with the new scanout memory.
++extern "C" unsigned dragon_screen_mode(unsigned index,uint32_t timing[10]);
++extern "C" IOMemoryMap *dragon_screen_set(unsigned index,PE_Video *video);
++static PE_Video gScreenVideo;   // instead of the mode of the firmware, once it has been changed: PE_state is read-only by then
++static int screenConsole(PE_Video *video) {if(!gScreenVideo.v_baseAddr)return PE_current_console(video);*video=gScreenVideo;return 0;}
++#define PE_current_console screenConsole
+ #endif
+@@ -576,2 +583,3 @@
+     IOMemoryMap *bootMapping=nullptr;
++    uint32_t timingBase=kDisplayTimingID,timingNow=0;   // identifiers are new for every monitor: macOS remembers modes by them
+     void *shadow=nullptr;uint64_t shadowBytes=0;bool shadowValid=false;
+@@ -3744,2 +3752,3 @@
+         if(enabled!=1)return false;
++        setProperty("external",kOSBooleanTrue);   // or macOS takes it for a built-in panel, which has one mode for ever
+         PE_Video video={};IOService *provider=getProvider();
+@@ -3798,25 +3807,29 @@
+     bool publishDisplayAttributes(uint32_t width,uint32_t height) {
+-        unsigned hz=120;PE_parse_boot_argn("vsync",&hz,sizeof(hz));if(!hz || hz>240)hz=120;
+-        uint8_t timingData[80]={};
+-        uint32_t hTotal=width+160,vTotal=height+23;
+-        auto word=[&](unsigned offset,uint32_t value){memcpy(timingData+offset,&value,4);};
+-        word(4,hTotal);word(8,width);word(12,32);word(16,80);word(20,48);word(28,1);
+-        word(36,vTotal);word(40,height);word(44,6);word(48,14);word(52,3);word(56,hz<<16);
+-        word(68,(uint32_t)((uint64_t)hTotal*vTotal*hz));
+-        OSObject *timing=native_legacy_ioav_timing(timingData,2,4);
+-        OSObject *color=native_legacy_ioav_color(2,8,0,0,0,16,false,nullptr,nullptr,nullptr,nullptr);
++        const unsigned hz=native_legacy_refresh_hz();
++        const uint32_t derived[10]={width,height,width+160,height+23,32,80,6,14,hz<<16,(width+160)*(height+23)*hz};
++        OSObject *color=native_legacy_ioav_color(2,8,0,0,0,1,false,nullptr,nullptr,nullptr,nullptr);   // 16, "native RGB", means 10 bits to WindowServer once the display is external
+         OSDictionary *attributes=OSDictionary::withCapacity(16),*product=OSDictionary::withCapacity(8),*chromaticity=OSDictionary::withCapacity(3);
+         OSDictionary *white=point(20493,21561),*transport=OSDictionary::withCapacity(2),*source=OSDictionary::withCapacity(5),*scaling=OSDictionary::withCapacity(2);
+-        OSArray *colors=OSArray::withCapacity(1),*timings=OSArray::withCapacity(1),*timingColors=OSArray::withCapacity(1);
++        OSArray *colors=OSArray::withCapacity(1),*timings=OSArray::withCapacity(16),*preferred=OSArray::withCapacity(1),*timingColors=OSArray::withCapacity(1);
+         bool done=false;
+         do {
+-            if(!timing || !color || !attributes || !product || !chromaticity || !white || !transport || !source || !scaling ||
++            if(!preferred || !color || !attributes || !product || !chromaticity || !white || !transport || !source || !scaling ||
+                !colors || !timings || !timingColors)break;
+-            auto ident=[](OSObject *element,uint64_t id){
+-                auto base=reinterpret_cast<uint8_t *>(element);uint32_t score=(uint32_t)id;
++            auto ident=[](OSObject *element,uint64_t id,uint32_t score){
++                auto base=reinterpret_cast<uint8_t *>(element);
+                 memcpy(base+kIOAVElementID,&id,8);memcpy(base+kIOAVElementScore,&score,4);
+             };
+-            ident(color,kDisplayColorID);ident(timing,kDisplayTimingID);
+-            if(!colors->setObject(color) || !timingColors->setObject(color) || !timings->setObject(timing))break;
+-            native_legacy_ioav_timing_colors(timing,timingColors);
++            ident(color,kDisplayColorID,kDisplayColorID);
++            if(!colors->setObject(color) || !timingColors->setObject(color))break;
++            uint32_t t[10];const unsigned known=dragon_screen_mode(0,t);
++            for(unsigned i=0;i<(known?known:1);++i) {
++                if(known)dragon_screen_mode(i,t);else memcpy(t,derived,sizeof(t));
++                const uint32_t data[20]={0,t[2],t[0],t[4],t[5],t[2]-t[0]-t[4]-t[5],0,1,0,t[3],t[1],t[6],t[7],t[3]-t[1]-t[6]-t[7],t[8],0,0,t[9]};
++                OSObject *timing=native_legacy_ioav_timing(data,2,4);
++                if(!timing)continue;
++                ident(timing,timingBase+i,i==timingNow?2000:1000-i);
++                native_legacy_ioav_timing_colors(timing,timingColors);
++                timings->setObject(timing);if(i==timingNow)preferred->setObject(timing);
++                timing->release();
++            }
+             if(!putString(product,"ManufacturerID","UNX") || !putNumber(product,"ProductID",0) || !putNumber(product,"SerialNumber",0) ||
+@@ -3843,4 +3856,4 @@
+             done=setProperty("DisplayAttributes",attributes) && setProperty("Transport",transport) && setProperty("ColorElements",colors) &&
+-                 setProperty("TimingElements",timings) && setProperty("PreferredTimingElements",timings) &&
+-                 setDigitalOutMode(kDisplayColorID,kDisplayTimingID)==kIOReturnSuccess &&
++                 setProperty("TimingElements",timings) && setProperty("PreferredTimingElements",preferred) &&
++                 setDigitalOutMode(kDisplayColorID,timingBase+timingNow)==kIOReturnSuccess &&
+                  setProperty("IOMFBMaxSrcPixels",source) && setProperty("IOMFBScalingLimits",scaling);
+@@ -3849,3 +3862,3 @@
+         OSSafeReleaseNULL(transport);OSSafeReleaseNULL(source);OSSafeReleaseNULL(scaling);OSSafeReleaseNULL(colors);
+-        OSSafeReleaseNULL(timings);OSSafeReleaseNULL(timingColors);OSSafeReleaseNULL(color);OSSafeReleaseNULL(timing);
++        OSSafeReleaseNULL(timings);OSSafeReleaseNULL(preferred);OSSafeReleaseNULL(timingColors);OSSafeReleaseNULL(color);
+         return done;
+@@ -3963,4 +3976,27 @@
+     uint32_t colorRemapMode=0;
++    // Frames still in the queue are of the old size, so they are completed as not shown.
++    void adoptMode(IOMemoryMap *mapping,const PE_Video &video) {
++        cancelSwapsAfterTimeout();
++        for(const OriginalLegacySwapRequest *old;(old=pendingSwapRequest()) && activateOnlyPendingSwap(old);)IOMobileFramebufferLegacy::completeCurrentSwap();
++        OSSafeReleaseNULL(bootMapping);bootMapping=mapping;gScreenVideo=video;
++        installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);
++        vsyncHz=native_legacy_refresh_hz();nanoseconds_to_absolutetime(1000000000ull/vsyncHz,&vsyncInterval);
++        native_legacy_set_refresh_properties(this);
++    }
++    // Another monitor, or the modes of the one the firmware has brought up (no mapping then).
++    void newScreen(IOMemoryMap *mapping,const PE_Video *video,unsigned index) {
++        if(mapping)adoptMode(mapping,*video);
++        timingBase+=32;timingNow=index;
++        uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
++        publishDisplayAttributes(width,height);
++        native_legacy_hotplug_notify(this,1);
++    }
+     IOReturn setDigitalOutMode(uint32_t colorID,uint32_t timingID) override {
+-        if(colorID!=kDisplayColorID || timingID!=kDisplayTimingID)return kIOReturnBadArgument;
++        uint32_t t[10];const uint32_t index=timingID-timingBase,known=dragon_screen_mode(0,t);
++        if(colorID!=kDisplayColorID || index>=(known?known:1))return kIOReturnBadArgument;
++        if(index!=timingNow) {
++            PE_Video video;IOMemoryMap *mapping=dragon_screen_set(index,&video);
++            if(!mapping)return kIOReturnError;
++            timingNow=index;adoptMode(mapping,video);
++        }
+         uint32_t width=0,height=0;getDisplayDimensions(&width,&height);
+@@ -3973,3 +4009,3 @@
+         if(block!=65)return kIOReturnUnsupported;
+-        const uint32_t mode[11]={0,uint32_t(kDisplayColorID),uint32_t(kDisplayTimingID)};
++        const uint32_t mode[11]={0,uint32_t(kDisplayColorID),timingBase+timingNow};
+         if(offset!=0 || parameterCount!=0 || !output || length!=sizeof(mode))return kIOReturnBadArgument;
+@@ -4050,2 +4086,13 @@
+ }
++extern "C" void native_legacy_new_screen(void *display,IOMemoryMap *mapping,const PE_Video *video,unsigned index) {
++    auto *d=static_cast<NativeLegacyDisplay *>(display);
++    if(mapping) {   // WindowServer has to see that the old monitor is gone
++        d->getWorkLoop()->runAction([](OSObject *owner,void *,void *,void *,void *)->IOReturn {native_legacy_hotplug_notify(owner,0);return kIOReturnSuccess;},d);
++        IOSleep(500);
++    }
++    d->getWorkLoop()->runAction([](OSObject *owner,void *map,void *mode,void *at,void *)->IOReturn {
++        static_cast<NativeLegacyDisplay *>(owner)->newScreen(static_cast<IOMemoryMap *>(map),static_cast<const PE_Video *>(mode),unsigned(uintptr_t(at)));
++        return kIOReturnSuccess;
++    },d,mapping,const_cast<PE_Video *>(video),reinterpret_cast<void *>(uintptr_t(index)));
++}
+ IOService *native_legacy_display_allocate(void) {return new NativeLegacyDisplay;}
