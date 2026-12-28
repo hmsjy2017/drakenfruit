@@ -60,7 +60,7 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 > but it is slower than a native driver, and not all of Metal is there: some apps and games draw wrong or do not start.
 > [How it works](docs/hardware.md#metal)
 
-Only the 16 GB board was tested, not the 8 and 32 GB ones. What comes next: [roadmap](docs/roadmap.md).
+Tested on the 16 and 8 GB boards, not on 32 GB. What comes next: [roadmap](docs/roadmap.md).
 
 ## Performance
 

@@ -16,7 +16,7 @@ Measured on the board in Linux (Radxa OS based on Ubuntu 26.04, kernel 7.0.11-10
 | Interrupts | GICv3, 960 SPIs, GICR of CPU0 `0x17a60000`, stride `0x20000` |
 | Core start | PSCI 1.1 |
 | RAM | 14 GiB `0x80000000`-`0x3ffffffff` and 2 GiB `0x800000000`-`0x87fffffff`, with reserved holes |
-| NVMe | PCIe domain 0002, PCIe 2A `0x1c20000`, DBI `0x3c000000`, ECAM `0x500000000` |
+| NVMe | two M.2 slots: PCIe 2A `0x1c20000`, DBI `0x3c000000`, ECAM `0x500000000`, domain 0002; PCIe 3B `0x1c08000`, DBI `0x32000000`, domain 0005 |
 | Ethernet | PCIe 3A `0x1c10000`, DBI `0x34000000`; Toshiba TC956x `1179:0220`, two functions for two ports, QCA8081 PHYs (MDIO 0x1c) |
 | Console | `ttyMSM0`: GENI UART `0x884000`, SPI 583, 115200 8N1 |
 | GPU | Adreno `0x3d00000`, GMU `0x3d6a000`, SMMU `0x3da0000`; SPI 300 (GPU), 305 (GMU) |
@@ -47,9 +47,9 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 - The CPU lacks FJCVTZS, FCMA, SHA3, SHA512, FRINTTS and the DIT bit, and macOS uses them: the kernel executes them instead
   (`device/patches/xnu/insn-emulation.patch`). The results were compared with Apple silicon. FJCVTZS has a short path right at the exception
   vector, 34 ns instead of 364: Safari's JavaScript runs it all the time.
-- PCIe 2A stays up after UEFI and the driver uses it as it is: DBI `0x3c000000`, ATU `0x3c001000`, configuration window `0x3c100000`,
-  NVMe BAR0 `0x3c300000`.
-- NVMe completes by interrupt (MSI, SPI 86) after a short time of polling; the drive reads and writes the memory of the request itself, PCIe is
+- PCIe 2A and 3B stay up after UEFI if they have a drive, and the driver uses them as they are: DBI `0x3c000000` and `0x32000000`, from there
+  ATU `+0x1000`, configuration window `+0x100000`, NVMe BAR0 `+0x300000`. UEFI powers an empty port down.
+- NVMe completes by interrupt (MSI, SPI 86 and 145) after a short time of polling; the drive reads and writes the memory of the request itself, PCIe is
   cache coherent. Two things made random reads faster, each measured alone: memory for a drive without its own DRAM (Host Memory Buffer,
   +36-60 % on 4 KiB) and interrupts on a fast core (`armcpu-spi-cpu=4`, +28 % with one thread).
 - Device memory is mapped write-combined: the kernel clears buffers with `dc zva`, which faults on uncached device memory.
@@ -185,6 +185,8 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   through the SPMI arbiter to pin 1 of the PDC (SPI 481) and is unmasked only for the time of sleep.
 - UEFI leaves the power events of DWC3 unmasked. Attached like that, their interrupts keep a core busy and cost a frame of latency, so they are
   masked before the handlers are attached.
+- USB 2 of the USB-C ports is unreliable on the board itself: errors of the same kind in UEFI, Linux (`error -71`) and macOS. Clocks, controller and
+  HS PHY registers match those of the USB-A ports, and the PHY supplies are on. Signal strength of the PHY was not tuned.
 - After sleep the USB controller reports a failed restore on purpose: the stock driver otherwise never restarts the open transfers and the
   keyboard stays silent. All USB devices are found anew, so a drive that is in use is disconnected.
 - macOS also falls asleep by itself a minute after it turns the display off; `sudo pmset -a sleep 0` prevents that.

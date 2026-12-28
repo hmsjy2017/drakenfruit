@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// NVMe of the board as an IOBlockStorageDevice, and the binding of UniXNU root volumes to this disk.
+// NVMe drives of the board as IOBlockStorageDevice, and the binding of UniXNU root volumes to them.
 #include <IOKit/IOLib.h>
 #include <IOKit/IOBSD.h>
 #include <IOKit/IOKitKeys.h>
@@ -42,7 +42,6 @@ class DragonNvme : public IOBlockStorageDevice {
                 volatile uint32_t done; volatile uint16_t status; bool busy; };
   Slot slots[kSlots] = {};
   Mmio regs;
-  DragonPcie pcie{0x1c20000, 0x3c000000, 0x9d000};
   IOBufferMemoryDescriptor *queueMemory = nullptr, *dataMemory = nullptr, *hostMemory = nullptr;
   IOLock *poolLock = nullptr;
   IOSimpleLock *queueLock = nullptr;
@@ -107,7 +106,7 @@ class DragonNvme : public IOBlockStorageDevice {
   bool attachInterrupt(uint64_t address) {
     pcie.select(1, 0, 0);
     const uint32_t msi = pcie.capability(5);
-    if (!msi || !(pcie.config.r(msi) >> 23 & 1) || armcpu_spi_attach(32 + 86, false, interrupt, this, nullptr, nullptr) != kIOReturnSuccess) return false;
+    if (!msi || !(pcie.config.r(msi) >> 23 & 1) || armcpu_spi_attach(32 + spi, false, interrupt, this, nullptr, nullptr) != kIOReturnSuccess) return false;
     const uint32_t low = static_cast<uint32_t>(address), high = static_cast<uint32_t>(address >> 32);
     pcie.dbi.w(0x820, low); pcie.dbi.w(0x824, high);
     pcie.dbi.w(0x830, ~0u); pcie.dbi.w(0x82c, 0); pcie.dbi.w(0x828, 1);
@@ -165,6 +164,8 @@ class DragonNvme : public IOBlockStorageDevice {
   }
 
 public:
+  DragonPcie pcie{0, 0, 0};
+  uint32_t spi = 0;   // MSI of the port
   // The drive saves its state and no longer touches memory.
   void quiesce() {
     if (!regs.base) return;
@@ -255,7 +256,7 @@ public:
 };
 OSDefineMetaClassAndStructors(DragonNvme, IOBlockStorageDevice)
 
-static DragonNvme *gDisk;
+static DragonNvme *gDisks[2];   // the slots on PCIe 2A and 3B
 
 static void copyText(char *to, const volatile uint8_t *from, unsigned bytes)
 {
@@ -366,7 +367,7 @@ bool DragonNvme::setup(uint64_t bar)
 }
 
 // ---- System volumes ----
-// UniXNU patches ask the board which device a volume belongs to. The only match is an IOMedia with this UUID on the disk of DragonNvme.
+// UniXNU patches ask the board which device a volume belongs to. The only match is an IOMedia with this UUID on a disk of DragonNvme.
 static IOService *mediaOnDisk(const char *key, OSObject *value, const char *key2 = nullptr, OSObject *value2 = nullptr)
 {
   OSDictionary *matching = IOService::serviceMatching("IOMedia"), *properties = OSDictionary::withCapacity(2);
@@ -498,7 +499,7 @@ static int haltRestart(unsigned int type)
   // Messages must leave the UART before power is removed.
   kprintf("haltRestart: type %u\n", type);
   dragonEthernetQuiesce();
-  if (gDisk) gDisk->quiesce();
+  for (DragonNvme *disk : gDisks) if (disk) disk->quiesce();
   IODelay(100000);
   {
     register uint64_t x0 __asm__("x0") = 0x42000110, x1 __asm__("x1") = 2, x2 __asm__("x2") = 0x10, x3 __asm__("x3") = 0;
@@ -595,8 +596,13 @@ extern "C" void native_source_storage_start(void)
   OSDictionary *matching = IOService::serviceMatching("IOPlatformExpertDevice");
   IOService *provider = matching ? IOService::waitForMatchingService(matching, 5000000000ull) : nullptr;
   if (!provider) panic("DragonNvme: no IOPlatformExpertDevice");
-  DragonNvme *disk = OSTypeAlloc(DragonNvme);
-  if (!disk || !disk->init(static_cast<OSDictionary *>(nullptr)) || !disk->attach(provider)) panic("DragonNvme: attach");
-  gDisk = disk;
-  if (!disk->start(provider)) { IOLog("DragonNvme: disk not started\n"); disk->detach(provider); }
+  const struct { DragonPcie pcie; uint32_t spi; } kSlots[2] = {{{0x1c20000, 0x3c000000, 0x9d000}, 86}, {{0x1c08000, 0x32000000, 0xa2000}, 145}};
+  for (unsigned i = 0; i < 2; ++i) {
+    DragonNvme *disk = OSTypeAlloc(DragonNvme);
+    if (!disk || !disk->init(static_cast<OSDictionary *>(nullptr)) || !disk->attach(provider)) panic("DragonNvme: attach");
+    disk->pcie = kSlots[i].pcie;
+    disk->spi = kSlots[i].spi;
+    gDisks[i] = disk;
+    if (!disk->start(provider)) { IOLog("DragonNvme: no disk in slot %u\n", i); disk->detach(provider); }
+  }
 }

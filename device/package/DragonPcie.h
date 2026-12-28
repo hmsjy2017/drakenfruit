@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// PCIe root ports 2A (NVMe) and 3A (network): the state left by UEFI, address windows, device configuration.
+// PCIe root ports 2A and 3B (NVMe) and 3A (network): the state left by UEFI, address windows, device configuration.
 #pragma once
 #include <IOKit/IOLib.h>
 #include <machine/machine_routines.h>
@@ -16,8 +16,8 @@ struct Mmio {
 
 struct DragonPcie {
   // A port is given by its PARF, the start of its window and its clock block in GCC; the window layout is the same.
-  const uint64_t kParf, kDbi, kAtu, kConfig, kMemory;
-  const uint32_t kClocks;
+  uint64_t kParf, kDbi, kAtu, kConfig, kMemory;
+  uint32_t kClocks;
   static constexpr uint64_t kGcc = 0x100000, kMemoryBytes = 0x1d00000;
   DragonPcie(uint64_t parfBase, uint64_t base, uint32_t clocks)
     : kParf(parfBase), kDbi(base), kAtu(base + 0x1000), kConfig(base + 0x100000), kMemory(base + 0x300000), kClocks(clocks) {}

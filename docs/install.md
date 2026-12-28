@@ -2,9 +2,8 @@
 
 ## Requirements
 
-- **Radxa Dragon Q8B.** The port was made and tested on the 16 GB version. 8 GB is the least that can work. Nobody has tried 8 or 32 GB:
-  with less than 16 GB the installer adapts the memory map and warns you, with more the kernel uses about 15 GiB.
-- **NVMe drive, 128 GB or larger.** It is erased. About 70 GB go to the system volumes and to a build directory that updates need; macOS gets
+- **Radxa Dragon Q8B.** The 16 and 8 GB versions work; of 8 GB macOS sees 7. Nobody has tried 32 GB; the kernel would use about 15 GiB.
+- **NVMe drive, 128 GB or larger**, in either M.2 M-key slot. It is erased. About 70 GB go to the system volumes and to a build directory that updates need; macOS gets
   the rest, at most 1 TiB.
 - **Linux on a USB stick or a microSD card.** Preferred: [Armbian](https://armbian.com/boards/radxa-dragon-q8b) for this board, tested with
   26.11. Radxa OS works too. The regular Ubuntu 26.04.1 Desktop arm64 also works, but needs [changes in the BIOS](#regular-ubuntu). Other
@@ -71,5 +70,8 @@ main one. Creating a new account from the board was refused.
 - **The clock shows Pacific time.** With Location Services on, macOS sets the time zone from the Wi-Fi networks around, so this needs the
   wireless module. Without it set the zone in System Settings > General > Date & Time or with
   `sudo systemsetup -settimezone Europe/Amsterdam`.
+- **A keyboard, a mouse or another USB 2 device does not work in a USB-C port**, or works only sometimes. Use the USB-A ports. This is not
+  macOS: an Apple keyboard fails with transfer errors in Armbian on both boards tried (8 and 16 GB) and even in the UEFI of the 16 GB one, while
+  the same keyboard works in USB-A, and its cable in a Mac. USB 3 drives and monitors work in USB-C.
 - **macOS does not start.** Start Linux from the stick and run the installer again; *Update* keeps your files.
 - **The APFS module does not build.** The kernel of this Linux is too new or has no headers. Take another distribution.

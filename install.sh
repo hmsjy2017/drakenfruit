@@ -48,15 +48,13 @@ check_board() {
     for tool in "${missing[@]}"; do command -v "$tool" >/dev/null || die "$tool is missing, install it"; done
   fi
 
-  # RAM: the kernel's window starts at 4 GiB. 16 GiB is the tested size.
+  # RAM: the kernel's window starts at 4 GiB. Its size in board.toml is for 16 GB.
   local end; end=$(sed -n 's/^\([0-9a-f]*\)-\([0-9a-f]*\) : System RAM/\1 \2/p' /proc/iomem | while read -r a b; do
     if [ $((0x$a)) -le $((0x100000000)) ] && [ $((0x$b)) -gt $((0x100000000)) ]; then echo $((0x$b + 1)); fi; done | tail -1)
   local window=$(( (${end:-0} - 0x110000000) / 0x200000 * 0x200000 )) full=$((0x2f0000000))
   [ "$window" -ge $((0x80000000)) ] || die "less than 8 GB of RAM"
   if [ "$window" -lt "$full" ]; then
     export MEMORY_SIZE; MEMORY_SIZE=$(printf '0x%x' "$window")
-    echo "This board has less than 16 GB of RAM. Nobody has tested that yet; the kernel gets $((window >> 20)) MiB."
-    confirm "Continue anyway?" || exit 1
   fi
   echo "Board, memory, network: OK"
 }
@@ -243,6 +241,7 @@ main() {
   echo "Drakenfruit: macOS on the Radxa Dragon Q8B"
   ROOT=$(cd "$(dirname "${BASH_SOURCE[0]:-/}")" 2>/dev/null && pwd || true)
   [ "$(id -u)" = 0 ] || die "run as root (sudo)"
+  systemctl daemon-reload 2>/dev/null || true   # Armbian changes fstab on its first start, and every mount reminds of that
   command -v curl >/dev/null || packages curl || die "curl is missing, install it"
   if [ ! -f "$ROOT/tools/common.sh" ]; then   # started without a copy of the repository
     ROOT=$(mktemp -d -p /var/tmp); curl -fsSL "https://codeload.github.com/wf1nder/drakenfruit/tar.gz/${REF:-refs/heads/main}" | tar xz --strip-components=1 -C "$ROOT"
