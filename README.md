@@ -37,9 +37,9 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 - **CPU and memory**: all 8 cores, the fast ones first; 15 of 16 GiB
 - **Graphics**: Metal, OpenGL 4.1, WebGL, desktop at 60 fps, screen recording
 - **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), both with hot plug
-- **Sound**: HDMI, USB-C monitors, 3.5 mm output, Bluetooth
+- **Sound**: HDMI, USB-C monitors, 3.5 mm headphones and headsets with a microphone, Bluetooth
 - **Ports**: NVMe, USB, both Ethernet ports
-- **Wireless**, with the module above: Wi-Fi, Bluetooth, AirDrop both ways
+- **Wireless**, with the module above: Wi-Fi, Bluetooth, AirDrop both ways, location and the automatic time zone
 - **App Store** with an Apple Account
 - **Sleep** from the Apple menu and after idle time; a USB keyboard, a mouse or the power button wakes the board. It saves little: 9 W asleep
 - **Keychain**, on a software key store instead of the Secure Enclave
@@ -53,8 +53,7 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 - Apple Account in System Settings, and so iCloud, iMessage and FaceTime
 - FileVault, Apple Pay and everything else that needs real hardware keys
 - Protected (FairPlay) video
-- Location and the automatic time zone
-- 3.5 mm microphone and jack detection
+- Buttons of a wired headset
 
 > [!NOTE]
 > **Metal here is one huge hack: it is Vulkan underneath.** Apple has no driver for the Adreno GPU, so every Metal call and shader is
@@ -66,11 +65,11 @@ Only the 16 GB board was tested, not the 8 and 32 GB ones. What comes next: [roa
 
 ## Performance
 
-CPU and memory are on a par with Linux on the same board. Small disk blocks are much slower, and idle power is higher.
+CPU, memory and network speed are on a par with Linux on the same board. 4 KiB disk writes are much slower, 3D graphics is about 30 % slower.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/compute-dark.svg"><img src="docs/img/compute-light.svg" alt="CPU and memory tests: macOS and Linux are within 8 percent of each other"></picture>
 
-Disk, power, graphics and methods: [benchmarks](docs/benchmarks.md).
+Disk, network, browsers, graphics, power and methods: [benchmarks](docs/benchmarks.md).
 
 ## More
 

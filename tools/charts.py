@@ -8,15 +8,17 @@ THEMES = {'light': dict(ink='#191919', soft='#666666', line='#c2c2c2', mac='#257
 # group: (test, unit, macOS, Linux)
 CHARTS = {
     'compute': ('CPU and memory, longer is better', [
-        ('7-Zip, 1 thread', 'MIPS', 6431, 6386), ('7-Zip, 8 threads', 'MIPS', 46210, 48174),
-        ('CoreMark, 1 thread', '', 28355, 28447), ('CoreMark, 8 threads', '', 196415, 182815),
-        ('Memory, STREAM Copy', 'GB/s', 36.8, 35.2), ('Memory, STREAM Triad', 'GB/s', 35.8, 34.7)]),
+        ('7-Zip, 1 thread', 'MIPS', 6329, 6378), ('7-Zip, 8 threads', 'MIPS', 48007, 47619),
+        ('CoreMark, 1 thread', '', 28464, 28531), ('CoreMark, 8 threads', '', 196681, 182868),
+        ('Memory, STREAM Copy', 'GB/s', 38.1, 34.2), ('Memory, STREAM Triad', 'GB/s', 36.6, 33.9)]),
     'disk': ('NVMe drive, longer is better', [
-        ('Sequential read, 1 MiB', 'MB/s', 3060, 3156), ('Sequential write, 1 MiB', 'MB/s', 2043, 2177),
-        ('Random read, 4 KiB, 1 thread', 'IOPS', 8390, 17029), ('Random read, 4 KiB, 8 threads', 'IOPS', 45781, 82770),
-        ('Random write, 4 KiB, 1 thread', 'IOPS', 4227, 59407), ('Random write, 4 KiB, 8 threads', 'IOPS', 20776, 228482)]),
+        ('Sequential read, 1 MiB', 'MB/s', 3099, 3164), ('Sequential write, 1 MiB', 'MB/s', 2005, 2290),
+        ('Random read, 4 KiB, 1 thread', 'IOPS', 13510, 17118), ('Random read, 4 KiB, 8 threads', 'IOPS', 80159, 91725),
+        ('Random read, 16 KiB, 1 thread', 'IOPS', 9817, 12528), ('Random read, 16 KiB, 8 threads', 'IOPS', 60683, 57185),
+        ('Random write, 4 KiB, 1 thread', 'IOPS', 6073, 51470), ('Random write, 4 KiB, 8 threads', 'IOPS', 23410, 231619),
+        ('Random write, 16 KiB, 1 thread', 'IOPS', 32123, 42859), ('Random write, 16 KiB, 8 threads', 'IOPS', 73483, 87195)]),
     'power': ('Power from the wall, shorter is better', [
-        ('Idle desktop, upper reading', 'W', 12, 9), ('Full CPU and GPU load, upper reading', 'W', 44, 45)]),
+        ('Idle desktop', 'W', 10, 8), ('Full CPU and GPU load, upper reading', 'W', 44, 45)]),
 }
 LEFT, WIDTH, BAR, ROW, TOTAL = 270, 400, 11, 44, 800
 

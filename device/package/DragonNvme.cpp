@@ -26,33 +26,29 @@ extern "C" uint64_t gPhysBase, gPhysSize;
 extern "C" IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context, uint32_t *readback, uint64_t *router);
 
 static inline void barrier() { __asm__ volatile("dsb sy" ::: "memory"); }
-static void cleanInvalidate(const void *data, uint64_t bytes)
-{
-  for (uintptr_t p = reinterpret_cast<uintptr_t>(data) & ~63ull, end = reinterpret_cast<uintptr_t>(data) + bytes; p < end; p += 64)
-    __asm__ volatile("dc civac, %0" : : "r"(p));
-  barrier();
-}
 
 class DragonNvme : public IOBlockStorageDevice {
   OSDeclareDefaultStructors(DragonNvme)
   struct Command { uint32_t op, nsid, rsv[2]; uint64_t meta, prp1, prp2; uint32_t dw10, dw11, dw12, dw13, dw14, dw15; };
   struct Completion { uint32_t result, rsv; uint16_t head, sq, id, status; };
   static_assert(sizeof(Command) == 64 && sizeof(Completion) == 16);
-  static constexpr uint32_t kDepth = 64, kSlots = 32, kChunk = 512 * 1024;
+  static constexpr uint32_t kDepth = 64, kSlots = 32, kChunk = 512 * 1024, kDirect = 1024 * 1024;
   struct Queue {
     volatile Command *sq; volatile Completion *cq;
     uint64_t sqPhysical, cqPhysical;
     uint32_t tail, head, phase, doorbell, stride;
   } admin = {}, io = {};
-  struct Slot { uint8_t *data; uint64_t physical; uint64_t *list; uint64_t listPhysical; volatile uint32_t done; volatile uint16_t status; bool busy; };
+  struct Slot { uint8_t *data; uint64_t physical; uint64_t *list; uint64_t listPhysical;   // two pages: the buffer of the slot, memory of the request
+                volatile uint32_t done; volatile uint16_t status; bool busy; };
   Slot slots[kSlots] = {};
   Mmio regs;
   DragonPcie pcie{0x1c20000, 0x3c000000, 0x9d000};
-  IOBufferMemoryDescriptor *queueMemory = nullptr, *dataMemory = nullptr;
+  IOBufferMemoryDescriptor *queueMemory = nullptr, *dataMemory = nullptr, *hostMemory = nullptr;
   IOLock *poolLock = nullptr;
   IOSimpleLock *queueLock = nullptr;
   uint64_t blocks = 0;
-  uint32_t blockBytes = 512, chunk = kChunk;
+  uint32_t blockBytes = 512, chunk = kDirect;
+  volatile uint32_t active = 0;
   bool online = false, msi = false;
   char model[41] = {}, serial[21] = {}, firmware[9] = {};
 
@@ -119,7 +115,26 @@ class DragonNvme : public IOBlockStorageDevice {
     pcie.config.update(msi, 7u << 20, 1u << 16);
     return true;
   }
-  IOReturn execute(unsigned slot, Command command) {
+  // The drive reads and writes the memory of the request itself: the port is cache coherent (dma-coherent in Linux). Memory that does not
+  // fit the page lists of NVMe goes through the buffer of the slot.
+  bool describe(Slot &s, IOMemoryDescriptor *buffer, uint64_t offset, uint64_t bytes, Command &command) {
+    uint64_t *list = s.list + 512, last = 0;
+    unsigned pages = 0;
+    for (uint64_t at = 0; at < bytes;) {
+      IOByteCount length = 0;
+      uint64_t physical = buffer->getPhysicalSegment(offset + at, &length, kIOMemoryMapperNone);
+      if (!physical || !length || (physical & (at ? 4095 : 3))) return false;
+      for (uint64_t left = MIN(uint64_t(length), bytes - at); left; ++pages) {
+        const uint64_t part = MIN(4096 - (physical & 4095), left);
+        if (at + part < bytes && ((physical + part) & 4095)) return false;
+        if (pages) list[pages - 1] = last = physical; else command.prp1 = physical;
+        physical += part; at += part; left -= part;
+      }
+    }
+    command.prp2 = pages > 2 ? s.listPhysical + 4096 : last;
+    return true;
+  }
+  IOReturn execute(unsigned slot, Command command, unsigned patience = 10) {   // us before going to sleep
     Slot &s = slots[slot];
     s.done = 0;
     command.op |= slot << 16;
@@ -129,14 +144,14 @@ class DragonNvme : public IOBlockStorageDevice {
     IOSimpleLockUnlockEnableInterrupt(queueLock, state);
     uint64_t start = mach_absolute_time(), limit, spin;
     clock_interval_to_absolutetime_interval(10, kSecondScale, &limit);
-    clock_interval_to_absolutetime_interval(msi ? 10 : 60, kMicrosecondScale, &spin);
+    clock_interval_to_absolutetime_interval(msi ? patience : 60, kMicrosecondScale, &spin);
     while (!s.done) {
       const boolean_t was = IOSimpleLockLockDisableInterrupt(queueLock);
       reapSlots();
       IOSimpleLockUnlockEnableInterrupt(queueLock, was);
       if (s.done) break;
       const uint64_t waited = mach_absolute_time() - start;
-      if (waited > limit) { IOLog("DragonNvme: no reply, CSTS=%08x\n", regs.r(0x1c)); online = false; return kIOReturnTimeout; }
+      if (waited > limit) { IOLog("DragonNvme: no reply, CSTS=%08x\n", regs.r(0x1c)); online = false; quiesce(); return kIOReturnTimeout; }
       if (waited > spin) {
         uint64_t deadline;
         clock_interval_to_deadline(msi ? 5000 : 50, kMicrosecondScale, &deadline);
@@ -150,6 +165,13 @@ class DragonNvme : public IOBlockStorageDevice {
   }
 
 public:
+  // The drive saves its state and no longer touches memory.
+  void quiesce() {
+    if (!regs.base) return;
+    regs.update(0x14, 3u << 14, 1u << 14);
+    for (unsigned i = 0; i < 20000 && (regs.r(0x1c) >> 2 & 3) != 2; ++i) IODelay(100);
+    regs.update(0x14, 1, 0);
+  }
   bool start(IOService *provider) override {
     if (!IOBlockStorageDevice::start(provider)) return false;
     const uint64_t bar = pcie.start();
@@ -202,32 +224,38 @@ public:
     IOReturn result = kIOReturnSuccess;
     const unsigned slot = takeSlot();
     Slot &s = slots[slot];
+    __atomic_add_fetch(&active, 1, __ATOMIC_RELAXED);
     while (done < total && !result) {
-      const uint64_t bytes = total - done < chunk ? total - done : chunk;
-      if (write && buffer->readBytes(done, s.data, bytes) != bytes) { result = kIOReturnVMError; break; }
-      cleanInvalidate(s.data, bytes);
+      uint64_t bytes = MIN(total - done, uint64_t(chunk));
       Command command = {};
       command.op = write ? 1 : 2;
-      command.prp1 = s.physical;
-      command.prp2 = bytes <= 4096 ? 0 : bytes <= 8192 ? s.physical + 4096 : s.listPhysical;
+      const bool direct = describe(s, buffer, done, bytes, command);
+      if (!direct) {
+        bytes = MIN(bytes, uint64_t(kChunk));
+        if (write && buffer->readBytes(done, s.data, bytes) != bytes) { result = kIOReturnVMError; break; }
+        command.prp1 = s.physical;
+        command.prp2 = bytes <= 4096 ? 0 : bytes <= 8192 ? s.physical + 4096 : s.listPhysical;
+      }
       const uint64_t lba = block + done / blockBytes;
       command.dw10 = static_cast<uint32_t>(lba);
       command.dw11 = static_cast<uint32_t>(lba >> 32);
       command.dw12 = static_cast<uint32_t>(bytes / blockBytes - 1) |
                      (write && attributes && (attributes->options & kIOStorageOptionForceUnitAccess) ? 1u << 30 : 0);
-      if ((result = execute(slot, command))) break;
-      if (!write) {
-        cleanInvalidate(s.data, bytes);
-        if (buffer->writeBytes(done, s.data, bytes) != bytes) { result = kIOReturnVMError; break; }
-      }
+      // The drive takes a small write in 20 us, going to sleep and waking up would double that.
+      const unsigned patience = write && bytes <= 131072 && active < 3 ? 30 + static_cast<unsigned>(bytes >> 11) : 10;
+      if ((result = execute(slot, command, patience))) break;
+      if (!write && !direct && buffer->writeBytes(done, s.data, bytes) != bytes) { result = kIOReturnVMError; break; }
       done += bytes;
     }
+    __atomic_sub_fetch(&active, 1, __ATOMIC_RELAXED);
     giveSlot(slot);
     completion->action(completion->target, completion->parameter, result, done);
     return kIOReturnSuccess;
   }
 };
 OSDefineMetaClassAndStructors(DragonNvme, IOBlockStorageDevice)
+
+static DragonNvme *gDisk;
 
 static void copyText(char *to, const volatile uint8_t *from, unsigned bytes)
 {
@@ -246,16 +274,16 @@ bool DragonNvme::setup(uint64_t bar)
   regs.update(0x14, 1, 0);
   if (!ready(0)) { IOLog("DragonNvme: controller did not stop\n"); return false; }
 
-  // Queues and the Identify page: one uncached region (normal memory, not registers). Data: one buffer per slot, PRP lists are prepared in advance.
+  // Queues and the Identify page: one uncached region (normal memory, not registers). Data: one buffer per slot, its PRP list is prepared in advance.
   queueMemory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, IOOptionBits(kIODirectionInOut) | kIOMemoryPhysicallyContiguous |
-      kIOMapWriteCombineCache, 0x8000 + kSlots * 4096, 0xfffffff000ull);
+      kIOMapWriteCombineCache, 0x8000 + kSlots * 8192, 0xfffffff000ull);
   dataMemory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, IOOptionBits(kIODirectionInOut) | kIOMemoryPhysicallyContiguous,
       kSlots * kChunk, 0xfffffff000ull);
   poolLock = IOLockAlloc(); queueLock = IOSimpleLockAlloc();
   if (!queueMemory || !dataMemory || !poolLock || !queueLock) return false;
   auto *memory = static_cast<uint8_t *>(queueMemory->getBytesNoCopy());
   const uint64_t physical = queueMemory->getPhysicalAddress(), dataPhysical = dataMemory->getPhysicalAddress();
-  bzero(memory, 0x8000 + kSlots * 4096);
+  bzero(memory, 0x8000 + kSlots * 8192);
   const uint32_t stride = 4u << ((cap >> 32) & 15);
   auto queue = [&](Queue &q, unsigned index) {
     q = {};
@@ -267,7 +295,7 @@ bool DragonNvme::setup(uint64_t bar)
   for (unsigned i = 0; i < kSlots; ++i) {
     Slot &s = slots[i];
     s.data = static_cast<uint8_t *>(dataMemory->getBytesNoCopy()) + i * kChunk; s.physical = dataPhysical + i * kChunk;
-    s.list = reinterpret_cast<uint64_t *>(memory + 0x8000 + i * 4096); s.listPhysical = physical + 0x8000 + i * 4096;
+    s.list = reinterpret_cast<uint64_t *>(memory + 0x8000 + i * 8192); s.listPhysical = physical + 0x8000 + i * 8192;
     for (unsigned k = 1; k < kChunk / 4096; ++k) s.list[k - 1] = s.physical + k * 4096;
   }
   barrier();
@@ -292,6 +320,7 @@ bool DragonNvme::setup(uint64_t bar)
     const uint64_t us = uint64_t(d[1]) + d[2];
     if (d[0] >> 25 & 1 && us <= 100000 && !target) target = uint64_t(state) << 3 | MIN((us + 19) / 20, 0xffffffull) << 8;
   }
+  const uint64_t wanted = uint64_t(*reinterpret_cast<const volatile uint32_t *>(page + 272)) << 12, least = uint64_t(*reinterpret_cast<const volatile uint32_t *>(page + 276)) << 12;
   identify = {};
   identify.op = 6; identify.nsid = 1; identify.prp1 = physical + 0x4000;
   if (!adminCommand(identify)) return false;
@@ -312,6 +341,21 @@ bool DragonNvme::setup(uint64_t bar)
     Command feature = {};
     feature.op = 9; feature.prp1 = physical + 0x4000; feature.dw10 = 0x0c; feature.dw11 = 1;
     adminCommand(feature);
+  }
+  // A drive without its own DRAM keeps the map of its blocks in our memory (at most 128 MiB, as in Linux). Otherwise it reads the map from flash
+  // for random reads, 40-60 us more each on a Netac NV3000.
+  for (uint64_t bytes = MIN(wanted, 128ull << 20); bytes && bytes >= least && bytes >= 1 << 20; bytes /= 2) {
+    hostMemory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, IOOptionBits(kIODirectionInOut) | kIOMemoryPhysicallyContiguous, bytes, 0xfffffff000ull);
+    if (!hostMemory) continue;
+    bzero(hostMemory->getBytesNoCopy(), bytes);
+    auto *part = reinterpret_cast<volatile uint64_t *>(memory + 0x5000);
+    part[0] = hostMemory->getPhysicalAddress(); part[1] = bytes >> 12;
+    barrier();
+    Command feature = {};
+    feature.op = 9; feature.dw10 = 0x0d; feature.dw11 = 1; feature.dw12 = static_cast<uint32_t>(bytes >> 12);
+    feature.dw13 = static_cast<uint32_t>(physical + 0x5000); feature.dw14 = static_cast<uint32_t>((physical + 0x5000) >> 32); feature.dw15 = 1;
+    IOLog("DragonNvme: %llu MiB of memory for the drive: %d\n", bytes >> 20, adminCommand(feature));
+    break;
   }
   if (const uint32_t express = pcie.capability(0x10)) {
     pcie.dbi.update(0x80, 3, 2);                                    // L1 on both ends of the link, the root port first
@@ -454,6 +498,7 @@ static int haltRestart(unsigned int type)
   // Messages must leave the UART before power is removed.
   kprintf("haltRestart: type %u\n", type);
   dragonEthernetQuiesce();
+  if (gDisk) gDisk->quiesce();
   IODelay(100000);
   {
     register uint64_t x0 __asm__("x0") = 0x42000110, x1 __asm__("x1") = 2, x2 __asm__("x2") = 0x10, x3 __asm__("x3") = 0;
@@ -552,5 +597,6 @@ extern "C" void native_source_storage_start(void)
   if (!provider) panic("DragonNvme: no IOPlatformExpertDevice");
   DragonNvme *disk = OSTypeAlloc(DragonNvme);
   if (!disk || !disk->init(static_cast<OSDictionary *>(nullptr)) || !disk->attach(provider)) panic("DragonNvme: attach");
+  gDisk = disk;
   if (!disk->start(provider)) { IOLog("DragonNvme: disk not started\n"); disk->detach(provider); }
 }

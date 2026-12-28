@@ -2,11 +2,11 @@
 <text x="0" y="20" font-size="16" font-weight="600" fill="#efefef">Power from the wall, shorter is better</text>
 <rect x="270" y="31" width="10" height="10" rx="2" fill="#338ced"/><text x="286" y="40" font-size="13" fill="#9c9c9c">macOS</text>
 <rect x="346" y="31" width="10" height="10" rx="2" fill="#e76624"/><text x="362" y="40" font-size="13" fill="#9c9c9c">Linux</text>
-<text x="256" y="75" text-anchor="end" fill="#efefef">Idle desktop, upper reading</text>
+<text x="256" y="75" text-anchor="end" fill="#efefef">Idle desktop</text>
 <path d="M270 58h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#338ced"/>
-<text x="678.0" y="68" font-size="12" fill="#9c9c9c">12 W</text>
-<path d="M270 71h296.0q4 0 4 4v3q0 4 -4 4h-296.0z" fill="#e76624"/>
-<text x="578.0" y="81" font-size="12" fill="#9c9c9c">9 W</text>
+<text x="678.0" y="68" font-size="12" fill="#9c9c9c">10 W</text>
+<path d="M270 71h316.0q4 0 4 4v3q0 4 -4 4h-316.0z" fill="#e76624"/>
+<text x="598.0" y="81" font-size="12" fill="#9c9c9c">8 W</text>
 <path d="M269.5 55v30" stroke="#474747"/>
 <text x="256" y="119" text-anchor="end" fill="#efefef">Full CPU and GPU load, upper reading</text>
 <path d="M270 102h387.1q4 0 4 4v3q0 4 -4 4h-387.1z" fill="#338ced"/>

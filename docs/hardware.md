@@ -45,11 +45,14 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 ## XNU
 
 - The CPU lacks FJCVTZS, FCMA, SHA3, SHA512, FRINTTS and the DIT bit, and macOS uses them: the kernel executes them instead
-  (`device/patches/xnu/insn-emulation.patch`). The results were compared with Apple silicon.
+  (`device/patches/xnu/insn-emulation.patch`). The results were compared with Apple silicon. FJCVTZS has a short path right at the exception
+  vector, 34 ns instead of 364: Safari's JavaScript runs it all the time.
 - PCIe 2A stays up after UEFI and the driver uses it as it is: DBI `0x3c000000`, ATU `0x3c001000`, configuration window `0x3c100000`,
   NVMe BAR0 `0x3c300000`.
-- NVMe completes by interrupt (MSI, SPI 86) after 10 us of polling; data goes through a bounce buffer. Device memory is mapped
-  write-combined: the kernel clears buffers with `dc zva`, which faults on uncached device memory.
+- NVMe completes by interrupt (MSI, SPI 86) after a short time of polling; the drive reads and writes the memory of the request itself, PCIe is
+  cache coherent. Two things made random reads faster, each measured alone: memory for a drive without its own DRAM (Host Memory Buffer,
+  +36-60 % on 4 KiB) and interrupts on a fast core (`armcpu-spi-cpu=4`, +28 % with one thread).
+- Device memory is mapped write-combined: the kernel clears buffers with `dc zva`, which faults on uncached device memory.
 - `interrupts` properties in the DTS crash the kernel: IOKit looks for the interrupt parent by `AAPL,phandle`.
 - The kernel memory window, physmap, zones and compressor share 48 GiB of addresses, hence `window-auto=0`.
 - RAM mapped uncached must be Normal NC, not Device (`dram-normal.patch`): otherwise an unaligned access crashes System Information and
@@ -138,8 +141,13 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   volume, DisplayPort output number 2 (HDMI) or 0 (USB-C), or the codec port. The DSP accesses memory as SMMU stream 0xc01.
 - 3.5 mm (`DragonCodec.cpp`): WCD9385 on two SoundWire buses. Audio goes over the first (`0x3210000`), registers are reached through the
   second (`0x3330000`). The ADSP turns on LPASS clocks (service 2, module 2), codec reset is GPIO 106. The order of the steps was traced
-  in Linux. Registers of the RX block and the codec match Linux while a tone is playing. The jack is not detected yet: the
-  Headphones device is always there.
+  in Linux. Registers of the RX block and the codec match Linux while a tone is playing.
+- The headset microphone is ADC2 of the codec: SoundWire port 1, decimator 0 of the TX block, a second graph in the DSP. Its noise above
+  80 Hz is within about 1 dB of Linux.
+- The kernel asks the codec once a second whether something went into the jack or out of it, and tells a headset from headphones by the
+  voltage on the microphone line. Headphones and Headset Microphone are shown in macOS only while they are connected.
+- Tested with one headset, which the hardware detected; removal was only simulated in software. Not tested: pulling the plug by hand,
+  headphones without a microphone. The buttons of a headset do nothing.
 - The CoreAudio plug-in (`audio/`) writes straight into the ring; timestamps come from the 10 ms periods the DSP has completed.
 
 ## GPU frequency and power
@@ -172,7 +180,8 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 - After sleep the USB controller reports a failed restore on purpose: the stock driver otherwise never restarts the open transfers and the
   keyboard stays silent. All USB devices are found anew, so a drive that is in use is disconnected.
 - macOS also falls asleep by itself a minute after it turns the display off; `sudo pmset -a sleep 0` prevents that.
-- Tested: 5 cycles in a row, then Ethernet, Wi-Fi scanning, Bluetooth, sound, the NVMe drive and Metal. Not tested: a USB-C monitor.
+- Tested: 5 cycles in a row, then Ethernet, Wi-Fi scanning, Bluetooth, sound, the headset microphone, the NVMe drive and Metal.
+  Not tested: a USB-C monitor.
 
 ## Wi-Fi
 
@@ -194,9 +203,9 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   the key is random, created on first start and kept on the Data volume. **So keys have no hardware protection.**
 - Some Apple services refuse to run in a virtual machine, while AMFI needs the `vmm-present` flag. `vmm-hide` in `board.toml` hides it from
   them.
-- Location does not work: `locationd` gets the scan results but never asks Apple's server for a position, so apps get `kCLErrorLocationUnknown`
-  and the time zone is not set by itself. To a process that sees the flag MobileGestalt says there is no Wi-Fi. With `locationd` in
-  `vmm-hide` it scans every channel instead of three, but still finds no position; something else is missing.
+- Location by the Wi-Fi networks around, and the time zone set by it, need two things: `locationd` in `vmm-hide`, otherwise it believes there
+  is no Wi-Fi, and driver event 15 after every scan (`WifiNet.cpp`), without which it does not take the list of networks.
+  The zone was right seconds after turning it on; a clean installation from start to end was not tried since.
 
 ## Passwords
 
@@ -204,6 +213,8 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   the password is not stored at all and Setup Assistant waits forever after *Create a Mac Account*. `installer/resign.py --return-zero` makes
   its module `PlistFile` say that no user is eligible, so every password is an ordinary salted hash. FileVault is therefore not available.
 - The patched module is shown over Apple's by `addon-opendirectory.patch`; the volume itself is not changed.
+- `aks-refkey=1` lets the software key store make keys for keychain items with an access control. Safari's check for leaked passwords needs
+  one. Not tested with real saved passwords.
 
 ## Bluetooth
 
@@ -227,3 +238,5 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 GPT: EFI, iSC, Macintosh HD, SystemOS, App, Data, Drakenfruit (ext4, the installer's build directory). The three system volumes are Apple's
 images, bit for bit. Without the iSC container and its volumes with the roles Preboot, xART and Hardware launchd stops at `mount-phase-1`.
 Data is filled from `/System/Library/Templates/Data`, as Apple's own installer does.
+The view of Preboot has to be mounted from a folder with exactly that name (`preboot-name.patch`): LaunchServices looks programs up by path,
+and Safari's extensions crashed at every login.

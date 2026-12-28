@@ -45,6 +45,11 @@ const Step kHeadphones[] = {
   {kCodec, 0x3009, 0x08, 6}, {kCodec, 0x3009, 0x28}, {kCodec, 0x3465, 0x03}, {kCodec, 0x30af, 0xb0}, {kCodec, 0x3098, 0x1c}, {kCodec, 0x3009, 0x38},
   {kCodec, 0x3466, 0x03}, {kCodec, 0x3009, 0xf8}, {kCodec, 0x3008, 0xcf, 213}, {kCodec, 0x346c, 0xdf}, {kCodec, 0x346c, 0x9f}, {kRx, 0x400, 0x24, 8},
   {kRx, 0x480, 0x24}};
+// Headset microphone: bias 1.8 V, ADC2, TX decimator 0 at 48 kHz with the gain of the ALSA profile of the board.
+const Step kMicrophone[] = {
+  {kCodec, 0x3417, 0x1f}, {kCodec, 0x3024, 0x90}, {kCodec, 0x3023, 0x50}, {kTx, 0x100, 0x02}, {kTx, 0x104, 0x01}, {kTx, 0x400, 0x14}, {kTx, 0x400, 0x34},
+  {kTx, 0x404, 0x50}, {kTx, 0x418, 0x02}, {kTx, 0x418, 0x01}, {kTx, 0x40c, 0x1a, 61}, {kCodec, 0x3457, 0x03}, {kCodec, 0x3457, 0x02}, {kCodec, 0x300f, 0x34},
+  {kCodec, 0x3410, 0x30}, {kCodec, 0x300f, 0x14}, {kCodec, 0x3408, 0x1b}, {kTx, 0x400, 0x24, 500}};
 
 Mmio gBlocks[3];
 
@@ -84,14 +89,14 @@ struct Wire {
     return -1;
   }
   // A bus port and the matching codec port in the inactive bank 1.
-  void port(uint32_t n, uint32_t interval, uint32_t bits, uint32_t lane, uint32_t window, uint32_t channels) {
+  void port(uint32_t n, uint32_t interval, uint32_t bits, uint32_t lane, uint32_t window, uint32_t channels, uint32_t offset = 0) {
     const uint32_t at = 0x1024 + 0x100 * n;
     io.w(at + 0x08, bits - 1);
     io.w(at + 0x44, lane);
     io.w(at + 0x50, window);
-    io.w(at + 0x40, channels << 24 | interval);
+    io.w(at + 0x40, channels << 24 | offset << 8 | interval);
     const uint32_t base = 0x100 * n;
-    write(base + 0x02, 0); write(base + 0x03, uint8_t(bits - 1)); write(base + 0x32, uint8_t(interval)); write(base + 0x34, 0);
+    write(base + 0x02, 0); write(base + 0x03, uint8_t(bits - 1)); write(base + 0x32, uint8_t(interval)); write(base + 0x34, uint8_t(offset));
     write(base + 0x38, uint8_t(lane)); write(base + 0x30, uint8_t(channels));
   }
   void swap() {                                            // all devices switch banks at once, on a frame boundary
@@ -147,7 +152,34 @@ extern "C" bool dragon_codec_start(IOReturn (*command)(const uint32_t *words, ui
   gAudio.port(2, 0x1f, 8, 0, 0x63, 1);                     // amplifier power control (class H)
   gAudio.swap();
   for (const Step &s : kHeadphones) apply(s);
+  gControl.port(1, 1, 1, 0, 0, 2, 1);                      // ADC2 is the second channel of the port
+  gControl.swap();
+  for (const Step &s : kMicrophone) apply(s);
   gControl.idle(8);
   IOLog("DragonCodec: codec %x, amplifier %x, state %x/%x, bus %x\n", chip, gControl.read(0x3009), gControl.read(0x3008), gControl.read(0x3014), gAudio.io.r(0x200));
   return true;
+}
+
+// What is in the jack: 0 nothing, 1 headphones, 2 a headset. Called once a second.
+// The codec latches SW_DET when the contact gets to the state that bit 0x20 of 0x3014 waits for: 1 insertion, 0 removal.
+extern "C" unsigned dragon_codec_jack(void)
+{
+  static unsigned plug, tries;
+  static bool inserted;
+  if (gControl.read(0x346e) & 0x10) {
+    inserted = !inserted;
+    gControl.write(0x3014, inserted ? 0x8d : 0xad);
+    gControl.write(0x3471, 0x10);
+    plug = 0; tries = inserted ? 3 : 0;
+  }
+  if (!tries || plug == 2) return plug;
+  // The voltage of the microphone line under bias; a plug going in slowly gets more tries.
+  --tries;
+  gControl.write(0x3120, 0x92); gControl.write(0x3015, 0x09); gControl.write(0x3121, 0x16); gControl.write(0x3015, 0x89); gControl.write(0x3120, 0x9a);
+  IOSleep(10);
+  const int millivolts = gControl.read(0x3126) * 25 / 2;
+  gControl.write(0x3120, 0x82);
+  plug = millivolts > 75 && millivolts < 1700 ? 2 : 1;
+  IOLog("DragonCodec: jack %u, %d mV\n", plug, millivolts);
+  return plug;
 }

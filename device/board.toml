@@ -87,13 +87,14 @@ boot_menu = false
 timeout = 0
 # softwareupdated: a system update would break the installation (patches/xnu/deny-by-name.patch);
 # SoftwareUpdateNotificationManager: without it, it says "Your Mac has been updated" after every start
-kernel_args = ["wifi-hw-csum=0", "awdl=1", "deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,softwareupdated,SoftwareUpdateNotificationManager", "geni-uart=0x884000", "dload-reg=0x1fd3000", "timebase-hz=24000000", "smp=1", "fast-cpus=0xf0", "armcpu-self-ipi=1", "platform-sleep=1", "armcpu-edge=1",
+kernel_args = ["wifi-hw-csum=0", "awdl=1", "deny-exec=/usr/libexec/mobileactivationd,/usr/libexec/cryptexd,softwareupdated,SoftwareUpdateNotificationManager", "geni-uart=0x884000", "dload-reg=0x1fd3000", "timebase-hz=24000000", "smp=1", "fast-cpus=0xf0", "armcpu-self-ipi=1", "platform-sleep=1", "armcpu-edge=1", "armcpu-spi-cpu=4",
   # In-kernel key store: there are no device passcodes, the wrapping key is random, lives on Data and is created on first start.
   # aks-keybag=1: Setup Assistant asks it for the disk owner, without an answer it stops at "Manually Reformatted Disk Detected".
   # No aks-sls=3, that is for iPadOS.
-  "aks=1", "aks-keybag=1", "aks-data-identity=2", "offline-key-events=1",
+  # aks-refkey=1: keys for keychain items with an access control, Safari's check for leaked passwords makes one.
+  "aks=1", "aks-keybag=1", "aks-refkey=1", "aks-data-identity=2", "offline-key-events=1",
   # vmm-present is needed by AMFI, but these services refuse to work in a "virtual machine", and this is real hardware.
-  "vmm-hide=adid,fairplayd,fairplaydeviceidentityd,akd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget",
+  "vmm-hide=adid,locationd,fairplayd,fairplaydeviceidentityd,akd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget",
   # Display: the CPU copies WindowServer frames into the framebuffer of UEFI
   "offline-mobile-graphics-load=1", "offline-legacy-register=1", "offline-legacy-gop=1", "offline-legacy-unit-scale=1", "offline-legacy-phase=4", "offline-legacy-pm=1",
   "offline-legacy-transfer=1", "offline-legacy-validate=1", "offline-legacy-cpu-present=1", "fb-bgra=1", "vsync=60",

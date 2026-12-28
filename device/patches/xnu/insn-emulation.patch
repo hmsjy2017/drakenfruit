@@ -371,7 +371,7 @@ new file mode 100644
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 --- a/osfmk/arm64/sleh.c
 +++ b/osfmk/arm64/sleh.c
-@@ -1267,4 +1267,45 @@
+@@ -1267,4 +1267,51 @@
   * ARM64_TODO: For now, we assume this is for undefined instruction exceptions.
   */
 +#include <arm64/insn_emulate.h>
@@ -392,7 +392,13 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 +		return false;
 +	}
 +	ns->fpsr = st.fpsr;
-+	if (st.set_x && st.xreg < 31) {
++	if (st.set_x && st.xreg == 30) { /* LR is part of the signature of the saved state */
++		if (user) {
++			set_user_saved_state_lr(state, st.xval);
++		} else {
++			set_saved_state_lr(state, st.xval);
++		}
++	} else if (st.set_x && st.xreg < 30) {
 +		if (user) {
 +			set_user_saved_state_reg(state, st.xreg, st.xval);
 +		} else {
@@ -417,7 +423,7 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 +
  static void
  handle_uncategorized(arm_saved_state_t *state)
-@@ -1277,4 +1318,8 @@
+@@ -1277,4 +1324,8 @@
  	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
  
 +	if (!PSR64_IS_USER32(get_saved_state_cpsr(state)) && emulate_undefined_instruction(state, instr)) {
@@ -426,3 +432,148 @@ diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 +
  #if CONFIG_DTRACE
  
+diff --git a/osfmk/arm64/locore.s b/osfmk/arm64/locore.s
+--- a/osfmk/arm64/locore.s
++++ b/osfmk/arm64/locore.s
+@@ -768,8 +768,17 @@
+ 	 * from SP inside the checked region and do not reload SP from memory before
+ 	 * we hit post-spill lockdown point in fleh_synchronous_sp1.
+ 	 */
+ #endif /* CONFIG_SPTM */
++	/* The instruction load of the FJCVTZS fast path below may fault; x19 goes through ELR as in the check that follows. */
++	mrs		x18, ELR_EL1
++	msr		ELR_EL1, x19
++	adrp	x19, Lfjcvtzs_load@page
++	add		x19, x19, Lfjcvtzs_load@pageoff
++	cmp		x18, x19
++	mrs		x19, ELR_EL1
++	msr		ELR_EL1, x18
++	b.eq	Lfjcvtzs_load_failed
+ 	CHECK_EXCEPTION_CRITICAL_REGION el1_sp1_synchronous_vector_long, Lel1_sp1_synchronous_vector_long_end, EXT(el1_sp1_synchronous_vector_long_spill_failed)
+ 	CHECK_EXCEPTION_STACK EXT(el1_sp1_synchronous_vector_long_spill_failed)
+ #ifdef KERNEL_INTEGRITY_KTRR
+ 	b		check_ktrr_sctlr_trap
+@@ -993,15 +1002,123 @@
+ 	mov		sp, x1
+ .endmacro
+ 
+ el0_synchronous_vector_64_long:
++	stp		x0, x1, [sp, #-48]!
++	mrs		x0, ESR_EL1
++	lsr		x1, x0, #ESR_EC_SHIFT
++	cbz		x1, Lfjcvtzs						// Undefined instruction
++Lel0_synchronous_vector_64_full:
++	ldp		x0, x1, [sp], #48
+ 	EL0_64_VECTOR	sync
+ 	EL0_64_VECTOR_SWITCH_TO_KERN_STACK
+ 	adrp	x1, EXT(fleh_synchronous)@page			// Load address for fleh
+ 	add		x1, x1, EXT(fleh_synchronous)@pageoff
+ 	mov		x2, #(FLEH_DISPATCH64_OPTION_SYNC_EXCEPTION)
+ 	b		fleh_dispatch64
+ 
++/*
++ * JavaScript engines built for the Mac run FJCVTZS for every conversion to an integer, and this CPU does not have it.
++ * The full exception path costs hundreds of nanoseconds, so the instruction is executed here, on the exception stack
++ * and with the user registers in place. Rare values go to the full path (insn_emulate.h).
++ */
++Lfjcvtzs:
++	stp		x2, x3, [sp, #16]
++	str		x18, [sp, #32]
++	mrs		x1, ELR_EL1
++	mrs		x3, SPSR_EL1
++Lfjcvtzs_load:
++	ldtr	w2, [x1]							// With EL0 permissions
++	and		w18, w2, #0xfffffc00
++	mov		w0, #0x1e7e0000
++	cmp		w18, w0
++	b.ne	Lfjcvtzs_full
++	mrs		x3, FPSR
++	ubfx	w0, w2, #5, #5
++	adr		x1, Lfjcvtzs_read
++	add		x1, x1, x0, lsl #4
++	br		x1
++	.align 4
++Lfjcvtzs_read:
++.irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
++	fcvtzs	x0, d\n
++	fmov	x1, d\n
++	b		Lfjcvtzs_convert
++	nop
++.endr
++Lfjcvtzs_convert:
++	cmp		x0, w0, sxtw
++	b.ne	Lfjcvtzs_overflow
++	ubfx	x18, x1, #52, #11
++	cmp		w18, #1023
++	b.lo	Lfjcvtzs_below_one
++	sub		w18, w18, #1011						// Leaves only the bits of the fraction; a NaN keeps its payload
++	lsl		x1, x1, x18
++	cmp		x1, #0
++	cset	w18, eq								// Z is set when the conversion is exact
++Lfjcvtzs_finish:
++	mrs		x1, SPSR_EL1
++	and		x1, x1, #0xffffffff0fffffff
++	orr		x1, x1, x18, lsl #PSR64_Z_SHIFT
++	msr		SPSR_EL1, x1
++	mrs		x1, ELR_EL1
++	add		x1, x1, #4
++	msr		ELR_EL1, x1
++	and		w2, w2, #31
++	adr		x1, Lfjcvtzs_write
++	add		x1, x1, x2, lsl #3
++	mov		w0, w0
++	br		x1
++Lfjcvtzs_write:
++.irp slot, 0, 8, 16, 24
++	str		x0, [sp, #\slot]
++	b		Lfjcvtzs_return
++.endr
++.irp n, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17
++	mov		x\n, x0
++	b		Lfjcvtzs_return
++.endr
++	str		x0, [sp, #32]
++	b		Lfjcvtzs_return
++.irp n, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30
++	mov		x\n, x0
++	b		Lfjcvtzs_return
++.endr
++Lfjcvtzs_return:								// Also the entry of XZR
++	ldp		x2, x3, [sp, #16]
++	ldr		x18, [sp, #32]
++	ldp		x0, x1, [sp], #48
++	ERET_NO_STRAIGHT_LINE_SPECULATION
++
++Lfjcvtzs_below_one:
++	cbz		x18, Lfjcvtzs_zero
++	mov		x18, #0
++	b		Lfjcvtzs_finish
++Lfjcvtzs_zero:
++	lsl		x18, x1, #1
++	cbnz	x18, Lfjcvtzs_full					// Denormals
++	cmp		x1, #0								// -0 is not exact
++	cset	w18, eq
++	b		Lfjcvtzs_finish
++
++Lfjcvtzs_overflow:
++	eor		x18, x0, x0, asr #63
++	add		x18, x18, #1
++	tbnz	x18, #63, Lfjcvtzs_full				// Saturated, the low bits are lost
++	orr		x3, x3, #1							// Invalid operation instead of what FCVTZS raised
++	msr		FPSR, x3
++	mov		x18, #0
++	b		Lfjcvtzs_finish
++
++Lfjcvtzs_load_failed:
++	msr		ESR_EL1, x0
++	msr		ELR_EL1, x1
++	msr		SPSR_EL1, x3
++Lfjcvtzs_full:
++	ldp		x2, x3, [sp, #16]
++	ldr		x18, [sp, #32]
++	b		Lel0_synchronous_vector_64_full
++
+ el0_irq_vector_64_long:
+ 	EL0_64_VECTOR	irq
+ 	EL0_64_VECTOR_SWITCH_TO_INT_STACK
+ 	adrp	x1, EXT(fleh_irq)@page					// load address for fleh

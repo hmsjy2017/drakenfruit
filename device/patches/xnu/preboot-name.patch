@@ -1,0 +1,32 @@
+The name of a mount point comes from the folder shown there. LaunchServices looks a program up by its exact path, and with "preboot"
+Safari's extensions (CacheDeleteExtension) did not find themselves and crashed.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9606,7 +9606,7 @@
+ static void
+ native_owner_macos_cryptex_view(proc_t p, user_addr_t scratch)
+ {
+-	static const char *const points[] = {"/private/var/ngpu/preboot/Cryptexes/OS/System/", "/private/var/ngpu/preboot/Cryptexes/OS/usr/"};
++	static const char *const points[] = {"/private/var/ngpu/view/Preboot/Cryptexes/OS/System/", "/private/var/ngpu/view/Preboot/Cryptexes/OS/usr/"};
+ 	vnode_t probe = NULLVP;
+ 	int error = 0;
+ 	for (size_t i = 0; i < sizeof(points) / sizeof(points[0]) && !error; ++i) {
+@@ -9614,7 +9614,7 @@
+ 	}
+ 	if (!error) {
+ 		native_cryptex_os_stage = 1;
+-		error = native_cryptex_os_bind(p, scratch, "/private/var/ngpu/preboot", "/System/Volumes/Preboot", MNT_UNION);
++		error = native_cryptex_os_bind(p, scratch, "/private/var/ngpu/view/Preboot", "/System/Volumes/Preboot", MNT_UNION);
+ 	}
+ 	if (!error) {
+ 		native_cryptex_os_stage = 2;
+@@ -9699,7 +9699,7 @@
+ 	int32_t result = 0;
+ 	int error = native_cryptex_os_stage >= 2 ? 0 : ENOENT;
+ 	_Static_assert(sizeof(NATIVE_OWNER_APP_CRYPTEX_POINT) <= 0x40, "mount point overlaps the device path");
+-	if (!error) error = native_gpu_addon_parents(p, scratch, "/private/var/ngpu/preboot/Cryptexes/App/");
++	if (!error) error = native_gpu_addon_parents(p, scratch, "/private/var/ngpu/view/Preboot/Cryptexes/App/");
+ 	if (error) goto done;
+ 	native_owner_app_cryptex_stage = 1;
+ 	if (!native_verified_block_volume_device(XNU_OWNER_APP_VOLUME_UUID, &selected, device_path, sizeof(device_path))) {
