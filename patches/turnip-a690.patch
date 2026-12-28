@@ -1,9 +1,9 @@
 diff --git a/patches/mesa/dragon-a690.patch b/patches/mesa/dragon-a690.patch
 new file mode 100644
-index 0000000..f8358d7
+index 0000000..193b222
 --- /dev/null
 +++ b/patches/mesa/dragon-a690.patch
-@@ -0,0 +1,12 @@
+@@ -0,0 +1,105 @@
 +diff --git a/src/freedreno/common/freedreno_devices.py b/src/freedreno/common/freedreno_devices.py
 +index f74587c..889aeb9 100644
 +--- a/src/freedreno/common/freedreno_devices.py
@@ -16,6 +16,99 @@ index 0000000..f8358d7
 +         has_tex_filter_cubic = True,
 +         has_separate_chroma_filter = True,
 +         has_sample_locations = True,
++diff --git a/src/freedreno/ir3/ir3_nir_opt_preamble.c b/src/freedreno/ir3/ir3_nir_opt_preamble.c
++--- a/src/freedreno/ir3/ir3_nir_opt_preamble.c
+++++ b/src/freedreno/ir3/ir3_nir_opt_preamble.c
++@@ -186,6 +186,8 @@
++       case nir_intrinsic_get_ssbo_size:
++       case nir_intrinsic_image_load:
++       case nir_intrinsic_bindless_image_load:
+++      /* ldg waits for memory just as long */
+++      case nir_intrinsic_load_global_ir3:
++          /* cat5/isam */
++          return 8;
++ 
++@@ -267,6 +269,39 @@
++    nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(instr);
++    
++    return intrin->intrinsic == nir_intrinsic_bindless_resource_ir3;
+++}
+++
+++/* Whether an address is computed from push constants alone, without reading
+++ * memory. The runtime puts there the address of a bound buffer, or of a nil
+++ * buffer where nothing is bound, so a load may run even if the shader would
+++ * have skipped it. A pointer that was itself read from memory may be garbage.
+++ */
+++static bool
+++address_from_push_consts(nir_def *def, unsigned *budget)
+++{
+++   if (!*budget)
+++      return false;
+++   --*budget;
+++
+++   switch (nir_def_instr_type(def)) {
+++   case nir_instr_type_load_const:
+++      return true;
+++   case nir_instr_type_intrinsic: {
+++      nir_intrinsic_op op = nir_def_as_intrinsic(def)->intrinsic;
+++      return op == nir_intrinsic_load_push_constant ||
+++             op == nir_intrinsic_load_const_ir3;
+++   }
+++   case nir_instr_type_alu: {
+++      nir_alu_instr *alu = nir_def_as_alu(def);
+++      for (unsigned i = 0; i < nir_op_infos[alu->op].num_inputs; i++) {
+++         if (!address_from_push_consts(alu->src[i].src.ssa, budget))
+++            return false;
+++      }
+++      return true;
+++   }
+++   default:
+++      return false;
+++   }
++ }
++ 
++ static bool
++@@ -302,6 +337,17 @@
++                                      ACCESS_CAN_SPECULATE);
++       return true;
++ 
+++   case nir_intrinsic_load_global_ir3: {
+++      unsigned budget = 128;
+++      if (!(nir_intrinsic_access(intr) & ACCESS_CAN_REORDER) ||
+++          !address_from_push_consts(intr->src[0].ssa, &budget) ||
+++          !address_from_push_consts(intr->src[1].ssa, &budget))
+++         return false;
+++      nir_intrinsic_set_access(intr, nir_intrinsic_access(intr) |
+++                                     ACCESS_CAN_SPECULATE);
+++      return true;
+++   }
+++
++    default:
++       return false;
++    }
++diff --git a/src/freedreno/vulkan/tu_lrz.cc b/src/freedreno/vulkan/tu_lrz.cc
++--- a/src/freedreno/vulkan/tu_lrz.cc
+++++ b/src/freedreno/vulkan/tu_lrz.cc
++@@ -239,6 +239,11 @@
++     */
++    cmd->state.lrz.image_view = view;
++    cmd->state.lrz.store = att->store;
+++   /* Set before the early returns: with LOAD_OP_DONT_CARE the render pass still
+++    * has to mark LRZ as invalid, or the next one that loads the depth stored
+++    * here takes the LRZ of some earlier render pass.
+++    */
+++   cmd->state.lrz.gpu_dir_tracking = has_gpu_tracking;
++ 
++    /* Reusing previous state doesn't work with FDM offset because the LRZ
++     * image is offsetted.
++@@ -268,7 +273,6 @@
++    cmd->state.lrz.fast_clear =
++       view->image->lrz_layout.lrz_fc_size > 0 && !TU_DEBUG(NOLRZFC);
++ 
++-   cmd->state.lrz.gpu_dir_tracking = has_gpu_tracking;
++    cmd->state.lrz.reuse_previous_state = !clears_depth;
++ }
++ 
 diff --git a/scripts/data/adreno-compiler-inputs.json b/scripts/data/adreno-compiler-inputs.json
 index f7df52f..359d453 100644
 --- a/scripts/data/adreno-compiler-inputs.json

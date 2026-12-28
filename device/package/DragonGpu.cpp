@@ -60,6 +60,7 @@ extern volatile uint32_t native_legacy_rej_size[2], native_legacy_pm_calls, nati
 extern volatile int native_legacy_transfer_status;
 }
 
+extern "C" int dragon_cpu_temperature(void);
 namespace {
 enum Window {Gpu, Gmu, Rscc, Pdc, Cc, Gcc, Smmu, Windows};
 constexpr struct {uint64_t phys, bytes;} kWindow[Windows] = {
@@ -322,11 +323,12 @@ bool perfVote(uint32_t level)
     if (s || error) LOG("vote %u: %u/%x\n", level, s, error);
     return !s && !error;
 }
+constexpr unsigned kCruise = 4, kTop = 8;   // 547 and 690 MHz
 bool gxOn()
 {
     gmu(kG2hClear, ~0u);
     gmu(kG2hMask, ~(1u << 23));
-    unsigned level = 4;                               // 547 MHz
+    unsigned level = kCruise;
     PE_parse_boot_argn("gpu-level", &level, sizeof level);
     if (!level || level >= gStartup.gpu_count || !perfVote(level)) return false;
     // GMU_OOB_GPU_SET: until the request is dropped, the GMU keeps GX on.
@@ -749,6 +751,24 @@ void pluginLog()
     }
 }
 
+// Raises the frequency while the GPU is busy, by a 19.2 MHz counter in the GMU, as Linux does, but only while the cores are not hot: with
+// all of it loaded for minutes the board lost power. A frequency below the usual one saves nothing at idle.
+void govern()
+{
+    unsigned level = kCruise;
+    if (PE_parse_boot_argn("gpu-level", &level, sizeof level)) return;
+    uint32_t last = gmu(0x1f844);
+    for (uint64_t at = nowUs(nullptr);;) {
+        IOSleep(50);
+        const uint64_t now = nowUs(nullptr);
+        const uint32_t count = gmu(0x1f844), busy = uint32_t((count - last) * 1000ull / (192 * (now - at) / 10 + 1));   // of 1000
+        last = count; at = now;
+        const int cpu = dragon_cpu_temperature();   // tenths of a degree
+        const unsigned want = level == kTop ? (busy < 450 || cpu > 850 ? kCruise : kTop) : busy > 700 && cpu < 750 ? kTop : kCruise;
+        if (want != level && perfVote(want)) level = want;
+    }
+}
+
 void start(void *, wait_result_t)
 {
     bool ok = true;
@@ -764,6 +784,7 @@ void start(void *, wait_result_t)
     LOG("%s\n", ok ? "ready" : "stopped");
     scanStart();
     pluginLog();
+    if (ok) govern();
     thread_terminate(current_thread());
 }
 }  // namespace

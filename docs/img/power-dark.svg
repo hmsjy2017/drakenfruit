@@ -4,14 +4,14 @@
 <rect x="346" y="31" width="10" height="10" rx="2" fill="#e76624"/><text x="362" y="40" font-size="13" fill="#9c9c9c">Linux</text>
 <text x="256" y="75" text-anchor="end" fill="#efefef">Idle desktop, upper reading</text>
 <path d="M270 58h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#338ced"/>
-<text x="678.0" y="68" font-size="12" fill="#9c9c9c">16 W</text>
-<path d="M270 71h221.0q4 0 4 4v3q0 4 -4 4h-221.0z" fill="#e76624"/>
-<text x="503.0" y="81" font-size="12" fill="#9c9c9c">9 W</text>
+<text x="678.0" y="68" font-size="12" fill="#9c9c9c">12 W</text>
+<path d="M270 71h296.0q4 0 4 4v3q0 4 -4 4h-296.0z" fill="#e76624"/>
+<text x="578.0" y="81" font-size="12" fill="#9c9c9c">9 W</text>
 <path d="M269.5 55v30" stroke="#474747"/>
 <text x="256" y="119" text-anchor="end" fill="#efefef">Full CPU and GPU load, upper reading</text>
-<path d="M270 102h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#338ced"/>
-<text x="678.0" y="112" font-size="12" fill="#9c9c9c">52 W</text>
-<path d="M270 115h342.2q4 0 4 4v3q0 4 -4 4h-342.2z" fill="#e76624"/>
-<text x="624.2" y="125" font-size="12" fill="#9c9c9c">45 W</text>
+<path d="M270 102h387.1q4 0 4 4v3q0 4 -4 4h-387.1z" fill="#338ced"/>
+<text x="669.1" y="112" font-size="12" fill="#9c9c9c">44 W</text>
+<path d="M270 115h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#e76624"/>
+<text x="678.0" y="125" font-size="12" fill="#9c9c9c">45 W</text>
 <path d="M269.5 99v30" stroke="#474747"/>
 </svg>

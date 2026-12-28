@@ -1,0 +1,857 @@
+diff --git a/NativeAdrenoMetalPlugin.mm b/NativeAdrenoMetalPlugin.mm
+index eb6395a..6245e1d 100644
+--- a/NativeAdrenoMetalPlugin.mm
++++ b/NativeAdrenoMetalPlugin.mm
+@@ -459,8 +459,7 @@ static id deviceForPort(unsigned port) {
+         // M4.8 / M7 Wave 1 capability, MSAA, and transaction-present toggles (boot-arg A/B controllable).
+         if (bootArgSet("m2v-mac-family=0")) setenv("METAL2VULKAN_MAC_FAMILY", "0", 1);
+         else unsetenv("METAL2VULKAN_MAC_FAMILY");
+-        if (bootArgSet("m2v-msaa=1")) setenv("NATIVE_METAL_SINGLE_SAMPLE", "0", 1);
+-        else unsetenv("NATIVE_METAL_SINGLE_SAMPLE");
++        setenv("NATIVE_METAL_SINGLE_SAMPLE", bootArgSet("m2v-msaa=0") ? "1" : "0", 1);
+         if (bootArgSet("m2v-honest-samples=1")) setenv("METAL2VULKAN_HONEST_SAMPLES", "1", 1);
+         else unsetenv("METAL2VULKAN_HONEST_SAMPLES");
+         if (bootArgSet("m2v-wait-sched-surface=0")) setenv("METAL2VULKAN_WAIT_SCHED_SURFACE", "0", 1);
+diff --git a/NativeBridgeMetalFrontend.mm b/NativeBridgeMetalFrontend.mm
+index 6552e74..90ade3b 100644
+--- a/NativeBridgeMetalFrontend.mm
++++ b/NativeBridgeMetalFrontend.mm
+@@ -6,6 +6,7 @@
+ // refuses fails its command buffer (status Error, handlers run) instead of being dropped. A selector this frontend does not implement is
+ // reported through the missing-selector hook before the usual exception, so a hardware run names the gap.
+ #import <Foundation/Foundation.h>
++#include <ptrauth.h>
+ #import <Metal/Metal.h>
+ #import <IOSurface/IOSurfaceRef.h>
+ #import <objc/runtime.h>
+@@ -1301,7 +1302,12 @@ static void releaseBlock(void *context,void *pointer,uint64_t length) {
+  void (^deallocator)(void *,NSUInteger)=(__bridge_transfer void (^)(void *,NSUInteger))context;deallocator(pointer,(NSUInteger)length);
+ }
+ static void releaseSurface(void *context,void *,uint64_t) {DetailSpan timing(7,(uintptr_t)context);gSurfaceImportsReleased++;CFRelease((IOSurfaceRef)context);}
++// The buffers whose address someone asked for: what a kernel writes into an indirect command is an address, and its calls take the buffer.
++#include <map>
++static std::mutex gAddressedLock;
++static auto &gAddressed=*new std::map<uint64_t,__weak NBBuffer *>;
+ @implementation NBBuffer {
++ uint64_t _address;   // its key there
+  uint8_t _purgeCounted;   // which of gPurgeable[3] and [4] counts its bytes (0: neither)
+ }
+ - (BOOL)isAliasable {return nmb_buffer_is_aliasable(_handle);}
+@@ -1310,6 +1316,7 @@ - (BOOL)keepForCommand:(NmbCommandBuffer *)command {return nmb_command_buffer_ke
+ - (void)dealloc {
+  DetailSpan timing(4,(uintptr_t)_handle);
+  if(_purgeCounted)countPurgeable(_purgeCounted,0,nmb_buffer_length(_handle));
++ if(_address){std::lock_guard<std::mutex> lock(gAddressedLock);auto it=gAddressed.find(_address);if(it!=gAddressed.end() && !it->second)gAddressed.erase(it);}
+  nmb_buffer_release(_handle);
+  // A heap whose last resource went may be discarded now: the age timer runs again if the heap waits for it.
+  if(_parentHeap)armPurgeAge();
+@@ -1317,7 +1324,11 @@ - (void)dealloc {
+ - (BOOL)purgeHold:(BOOL)hold {if(hold)return nmb_buffer_hold(_handle);nmb_buffer_unhold(_handle);return NO;}
+ - (NSUInteger)length {return nmb_buffer_length(_handle);}
+ - (void *)contents {return nmb_buffer_contents(_handle);}
+-- (uint64_t)gpuAddress {return nmb_buffer_gpu_address(_handle);}
++- (uint64_t)gpuAddress {
++ const uint64_t at=nmb_buffer_gpu_address(_handle);
++ if(at && !_address){std::lock_guard<std::mutex> lock(gAddressedLock);_address=at;gAddressed[at]=self;}
++ return at;
++}
+ - (MTLResourceOptions)resourceOptions {return _options;}
+ - (MTLStorageMode)storageMode {return (MTLStorageMode)((_options&MTLResourceStorageModeMask)>>MTLResourceStorageModeShift);}
+ - (MTLCPUCacheMode)cpuCacheMode {return (MTLCPUCacheMode)((_options&MTLResourceCPUCacheModeMask)>>MTLResourceCPUCacheModeShift);}
+@@ -2287,6 +2298,29 @@ - (MTLResourceID)gpuResourceID {return (MTLResourceID){nmb_texture_resource_id(s
+ @implementation NBSampler (ResourceID)
+ - (MTLResourceID)gpuResourceID {return (MTLResourceID){nmb_sampler_resource_id(self.handle)};}
+ @end
++// A state object's resource ID is only read back here, from a command a kernel encoded: a number of its own.
++static NSMapTable<NSNumber *,id> *gStates;
++static MTLResourceID stateID(id state) {
++ static const char key=0;static uint64_t last;
++ @synchronized([NBSampler class]) {
++  NSNumber *number=objc_getAssociatedObject(state,&key);
++  if(!number) {
++   if(!gStates)gStates=[NSMapTable strongToWeakObjectsMapTable];
++   number=@(++last);[gStates setObject:state forKey:number];objc_setAssociatedObject(state,&key,number,OBJC_ASSOCIATION_RETAIN);
++  }
++  return (MTLResourceID){number.unsignedLongLongValue};
++ }
++}
++static id stateOf(uint64_t number) {
++ if(!number)return nil;
++ @synchronized([NBSampler class]){return [gStates objectForKey:@(number)];}
++}
++@implementation NBComputePipeline (ResourceID)
++- (MTLResourceID)gpuResourceID {return stateID(self);}
++@end
++@implementation NBRenderPipeline (ResourceID)
++- (MTLResourceID)gpuResourceID {return stateID(self);}
++@end
+ // MTLArgumentEncoder: writes addresses and resource IDs into a buffer at the offsets the function reads them from. ImageIO uses it for
+ // every HDR picture. The caller declares the resources with useResource:, as with Metal's own encoder.
+ @interface NBArgumentEncoder : NBObject <MTLArgumentEncoder>
+@@ -2335,20 +2369,19 @@ - (void *)constantDataAtIndex:(NSUInteger)index {return [self placeOf:index cons
+ - (id<MTLArgumentEncoder>)newArgumentEncoderForBufferAtIndex:(NSUInteger)index {
+  return [NBArgumentEncoder encoderWithLayout:nmb_argument_layout_nested(_layout,(uint32_t)index)];
+ }
+-// Pipelines, indirect command buffers, function tables and acceleration structures in argument buffers are not implemented.
+-- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)p atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
+-- (void)setRenderPipelineStates:(const id<MTLRenderPipelineState> __unsafe_unretained [])p withRange:(NSRange)range {}
+-- (void)setComputePipelineState:(id<MTLComputePipelineState>)p atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
+-- (void)setComputePipelineStates:(const id<MTLComputePipelineState> __unsafe_unretained [])p withRange:(NSRange)range {}
+-- (void)setIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)b atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
+-- (void)setIndirectCommandBuffers:(const id<MTLIndirectCommandBuffer> __unsafe_unretained [])b withRange:(NSRange)range {}
++#define NB_HANDLE(one,many,type) \
++- (void)one:(id<type>)o atIndex:(NSUInteger)index {[self setHandle:o?o.gpuResourceID._impl:0 atIndex:index];} \
++- (void)many:(const id<type> __unsafe_unretained [])o withRange:(NSRange)range {for(NSUInteger i=0;i<range.length;i++)[self one:o[i] atIndex:range.location+i];}
++NB_HANDLE(setRenderPipelineState,setRenderPipelineStates,MTLRenderPipelineState)
++NB_HANDLE(setComputePipelineState,setComputePipelineStates,MTLComputePipelineState)
++NB_HANDLE(setDepthStencilState,setDepthStencilStates,MTLDepthStencilState)
++NB_HANDLE(setIndirectCommandBuffer,setIndirectCommandBuffers,MTLIndirectCommandBuffer)
++// Function tables and acceleration structures in argument buffers are not implemented.
+ - (void)setAccelerationStructure:(id<MTLAccelerationStructure>)a atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
+ - (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)t atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
+ - (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained [])t withRange:(NSRange)range {}
+ - (void)setIntersectionFunctionTable:(id<MTLIntersectionFunctionTable>)t atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
+ - (void)setIntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __unsafe_unretained [])t withRange:(NSRange)range {}
+-- (void)setDepthStencilState:(id<MTLDepthStencilState>)d atIndex:(NSUInteger)index {[self setHandle:0 atIndex:index];}
+-- (void)setDepthStencilStates:(const id<MTLDepthStencilState> __unsafe_unretained [])d withRange:(NSRange)range {}
+ @end
+ @implementation NBFunction (ArgumentEncoder)
+ - (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)index {
+@@ -2361,6 +2394,7 @@ @interface NBDepthStencil : NBObject
+ @property(nonatomic) BOOL readsDepth,writesDepth,readsStencil,writesStencil;   // OpenGL keeps or drops an attachment by them
+ @end
+ @implementation NBDepthStencil
++- (MTLResourceID)gpuResourceID {return stateID(self);}
+ - (void)dealloc {DetailSpan timing(13,(uintptr_t)_handle);nmb_depth_stencil_release(_handle);}
+ @end
+ 
+@@ -2554,10 +2588,12 @@ @interface NBCommandBuffer : NBObject {
+  uint64_t createdUs;
+  uint64_t traceNumber;
+  uint32_t createCpu,createTid,commitCpu,commitTid;
++ class EncodeBatch *_held;   // where the process has indirect command buffers: every call, until the commit (holdCalls)
+  BOOL earlyEligible;   // made by the render server's thread: its completed handlers may run at submission (see fireEarly)
+  std::vector<WatchedSource> watched;
+ }
+ @property(nonatomic) NmbCommandBuffer *handle;
++@property(nonatomic,strong) NSMutableArray *indirectWritten;   // the indirect command buffers its kernels may write, until settleIndirectFor:
+ @property(nonatomic,strong) NBQueue *queue;
+ @property(atomic,copy) NSString *encodeFailure;
+ @property(atomic) BOOL committed,failedLocally;
+@@ -2613,14 +2649,25 @@ static bool freezeWallpaperOn() {
+  bool active;
+ };
+ struct DrawStateNote;
++@protocol NBIndirectWritten
++- (void)writtenBy:(NBCommandBuffer *)commands;
++@end
++@class NBEncoder;
++@interface NBCommandBuffer (Indirect)
++- (void)holdCalls;
++- (void)settleIndirectFor:(NBEncoder *)encoder;
++- (void)noteIndirectSources;
++@end
+ @interface NBEncoder : NBObject {
+ @public
+  NmbEncoder *_handle;
+  std::vector<SingleSampleCopy> *_resolveCopies;
+  DrawStateNote *_drawNote;
++ class EncodeBatch *_later;   // an encoder of a parallel render encoder: its calls wait here for the pass, made when the parent ends
+ }
+ @property(nonatomic) NmbEncoder *handle;
+ @property(nonatomic,strong) NBCommandBuffer *commandBuffer;
++@property(nonatomic,strong) NSMutableArray *indirectRanges;   // [buffer, offset, shared copy] of each execution range it reads from a buffer
+ - (bool)check:(bool)ok what:(const char *)what;
+ @property(nonatomic,strong) NSMutableArray *dumpEntries;   // its NATIVE_METAL_DUMP_CB targets, given its label at endEncoding
+ // NATIVE_METAL_DUMP_CB: what is bound (stage << 8 | index: an [buffer, offset] pair or the bytes), the pipeline and depth/stencil state
+@@ -3321,6 +3368,14 @@ static void encodeFlush(bool force=false) {
+  b->add(std::forward<F>(work));
+  if(b->count>=128)encodeFlush();
+ }
++// Where the owner's calls wait instead of going to the encoding thread: a parallel render encoder's, or a held command buffer's.
++static inline EncodeBatch *laterOf(__unsafe_unretained id owner) {
++ if([owner isKindOfClass:[NBCommandBuffer class]])return ((NBCommandBuffer *)owner)->_held;
++ if(![owner isKindOfClass:[NBEncoder class]])return nullptr;
++ NBEncoder *encoder=(NBEncoder *)owner;return encoder->_later?:encoder.commandBuffer->_held;
++}
++static std::atomic<uint32_t> gParallelEncoders;   // open ones, and one for good once there are indirect commands: nothing else pays for the look at the owner
++static std::atomic<bool> gHasIndirect;
+ static void encodeDrain() {
+  if(!gEncodeThread || onEncodeQueue())return;
+  EncodeThread &t=encodeThread();
+@@ -3361,8 +3416,11 @@ void operator()() {
+  encodeLaterRaw(TracedEncodeCall<Closure>{std::optional<Closure>(std::forward<F>(work)),label,line,
+                 ++gDetailSequence,command,0,nowUs()});
+ }
+-#define ENCODE(...) encodeLater([=]{__VA_ARGS__;},__func__,__LINE__,diagOn()?encodeCommandOf(self):0)
++#define ENCODE(...) do{auto nbCall=[=]{__VA_ARGS__;};\
++ EncodeBatch *nbLater=__builtin_expect(gParallelEncoders.load(std::memory_order_relaxed)!=0,0)?laterOf(self):nullptr;\
++ if(nbLater)nbLater->add(std::move(nbCall));else encodeLater(std::move(nbCall),__func__,__LINE__,diagOn()?encodeCommandOf(self):0);}while(0)
+ template<class F> static inline void encodeLaterPinned(__unsafe_unretained id owner,F &&work,const char *label,uint32_t line,uint64_t command) {
++ if(__builtin_expect(gParallelEncoders.load(std::memory_order_relaxed)!=0,0))if(EncodeBatch *later=laterOf(owner)){later->pin(owner);later->add(std::forward<F>(work));return;}
+  if(!gEncodeThread || onEncodeQueue()){work();return;}
+  if(__builtin_expect(diagOn(),0)) {
+   __strong id strongOwner=owner;
+@@ -3463,6 +3521,7 @@ static inline void nbEncoderCleanup(__unsafe_unretained NBEncoder *e) {
+  if(e->_handle){nmb_encoder_discard(e->_handle);e->_handle=nullptr;}
+  if(e->_resolveCopies){delete e->_resolveCopies;e->_resolveCopies=nullptr;}
+  if(e->_drawNote){delete e->_drawNote;e->_drawNote=nullptr;}
++ delete e->_later;e->_later=nullptr;
+ }
+ @implementation NBEncoder
+ - (void)dealloc {nbEncoderCleanup(self);}
+@@ -3486,6 +3545,7 @@ - (bool)check:(bool)ok what:(const char *)what {
+  return ok;
+ }
+ - (BOOL)holdIndirectResource:(id<MTLResource>)resource {
++ if([(id)resource isKindOfClass:NSClassFromString(@"NBIndirectCommandBuffer")])return NO;   // replayed by the CPU: nothing to hold
+  if(self.commandBuffer.committed){[self.commandBuffer refuse:@"resource declaration after commit"];return NO;}
+  if(![(id)resource isKindOfClass:[NBBuffer class]] && ![(id)resource isKindOfClass:[NBTexture class]]) {
+   [self.commandBuffer refuse:@"foreign or nil indirect resource"];return NO;
+@@ -3501,6 +3561,7 @@ - (BOOL)holdIndirectResource:(id<MTLResource>)resource {
+  return YES;
+ }
+ - (void)declareResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages {
++ if([(id)resource respondsToSelector:@selector(writtenBy:)]){if(usage&MTLResourceUsageWrite){ENCODE([(id)resource writtenBy:self.commandBuffer]);}return;}
+  if(![self holdIndirectResource:resource])return;
+  if((usage&MTLResourceUsageWrite) && [(id)resource isKindOfClass:[NBTexture class]])
+   [self.commandBuffer noteSurfaceWrite:(NBTexture *)resource];
+@@ -3715,6 +3776,11 @@ - (void)bytes:(const void *)bytes length:(NSUInteger)length index:(NSUInteger)in
+  if(dumpMaybe(_commandBuffer))[self dumpBind:[NSData dataWithBytes:bytes length:length] index:index stage:stage];
+  if(drawStatsOn())[self noteState:kDSBytes key:stage<<8|(uint32_t)index object:nullptr value:hashBytes(bytes,length)];
+  const uint32_t idx=(uint32_t)index;
++ if(EncodeBatch *later=__builtin_expect(gParallelEncoders.load(std::memory_order_relaxed)!=0,0)?laterOf(self):nullptr) {
++  __unsafe_unretained NBEncoder *enc=self;const void *copied=later->allocData(bytes,length);
++  later->pin(self);later->add([enc,stage,copied,length,idx]{encCheck(enc,nmb_encoder_set_bytes(enc->_handle,stage,copied,length,idx),"setBytes");});
++  return;
++ }
+  if(!gEncodeThread || onEncodeQueue()){encCheck(self,nmb_encoder_set_bytes(_handle,stage,bytes,length,idx),"setBytes");return;}
+  if(__builtin_expect(!diagOn(),1)) {
+   EncodeBatch *b=ensureBatch();
+@@ -4732,7 +4798,10 @@ - (instancetype)init {
+  return self;
+ }
+ - (void)dealloc {DetailSpan timing(17,(uintptr_t)_handle);[self disown];nmb_command_buffer_release(_handle);}
++static std::recursive_mutex gParallelLock;   // the encoders of a parallel encoder name resources from several threads
+ - (void)own:(id)resource {
++ std::unique_lock<std::recursive_mutex> several(gParallelLock,std::defer_lock);
++ if(__builtin_expect(gParallelEncoders.load(std::memory_order_relaxed)!=0,0))several.lock();
+  const bool prof=_cpuProf.active;
+  const uint64_t t0=prof?cpuProfNowNs():0;
+  if(__builtin_expect(_ownMemo.hitOrInsert((__bridge const void *)resource),1)) {
+@@ -4829,11 +4898,12 @@ - (CFTimeInterval)GPUEndTime {return self.submitted && !self.failedLocally?nmb_c
+ // An encoder whose runtime half `make` makes, on the encoding thread when that is on. A refused encoder is still an object: its calls
+ // fail on the null handle and the buffer completes with an error. RenderBox caches the encoder's IMPs with methodForSelector:, and on
+ // nil it called address 0 (i568: WidgetRenderer_Default crashed eight launches running, then hit its open cap and lost the device).
+-- (id)encoder:(NBEncoder *)encoder make:(NmbEncoder *(^)(void))make what:(NSString *)what {
++- (id)encoder:(NBEncoder *)encoder make:(NmbEncoder *(^)(NmbCommandBuffer *))make what:(NSString *)what {
+  if(self.committed){[self refuse:[what stringByAppendingString:@" after commit"]];return nil;}
+  encoder.commandBuffer=self;
+  make=[make copy];   // the caller's block literal is on its stack; the encoding thread calls it later
+- ENCODE(NmbEncoder *handle=make();
++ [self holdCalls];
++ ENCODE([self settleIndirectFor:encoder];NmbEncoder *handle=make(self.handle);
+         if(!handle)[self refuse:[NSString stringWithFormat:@"%@: %@",what,lastError()]];
+         encoder.handle=handle);
+  if([encoder isKindOfClass:[NBComputeEncoder class]])_dumpKernels++;
+@@ -4844,21 +4914,18 @@ - (id)encoder:(NBEncoder *)encoder make:(NmbEncoder *(^)(void))make what:(NSStri
+  return encoder;
+ }
+ - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
+- NmbCommandBuffer *handle=_handle;
+- return [self encoder:[NBComputeEncoder new] make:^{return nmb_compute_encoder_new(handle);} what:@"computeCommandEncoder"];
++ return [self encoder:[NBComputeEncoder new] make:^(NmbCommandBuffer *handle){return nmb_compute_encoder_new(handle);} what:@"computeCommandEncoder"];
+ }
+ - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)type {
+- NmbCommandBuffer *handle=_handle;
+  NBComputeEncoder *encoder=[NBComputeEncoder new];encoder.dispatch=type;
+- return [self encoder:encoder make:^{return nmb_compute_encoder_with_dispatch(handle,type);} what:@"computeCommandEncoderWithDispatchType"];
++ return [self encoder:encoder make:^(NmbCommandBuffer *handle){return nmb_compute_encoder_with_dispatch(handle,type);} what:@"computeCommandEncoderWithDispatchType"];
+ }
+ - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)d {
+  return [self computeCommandEncoderWithDispatchType:d?d.dispatchType:MTLDispatchTypeSerial];
+ }
+ - (id<MTLBlitCommandEncoder>)blitCommandEncoder {
+  gBlits++;encodedWork.blits++;
+- NmbCommandBuffer *handle=_handle;
+- return [self encoder:[NBBlitEncoder new] make:^{return nmb_blit_encoder_new(handle);} what:@"blitCommandEncoder"];
++ return [self encoder:[NBBlitEncoder new] make:^(NmbCommandBuffer *handle){return nmb_blit_encoder_new(handle);} what:@"blitCommandEncoder"];
+ }
+ - (id<MTLBlitCommandEncoder>)blitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)d {
+  (void)d;
+@@ -5008,7 +5075,7 @@ - (id)encoder:(NBEncoder *)encoder make:(NmbEncoder *(^)(void))make what:(NSStri
+     if(!skip) {
+      MTLRenderPassDepthAttachmentDescriptor *da=(__bridge MTLRenderPassDepthAttachmentDescriptor *)dObj;
+      if(!attachment(da,pass.depth,8)){[self refuse:@"foreign depth/stencil attachment"];return nil;}
+-     if(pass.depth.texture){pass.depth.clear[0]=da.clearDepth;pass.depth.resolve_filter=da.depthResolveFilter;}
++     if(pass.depth.texture){pass.depth.clear[0]=da.clearDepth;pass.depth.resolve_filter=MTLMultisampleDepthResolveFilterSample0;}
+     }
+    }
+    memcpy(&sObj,static_cast<const uint8_t *>(arr)+rl.slotAt[9],sizeof sObj);
+@@ -5040,7 +5107,7 @@ - (id)encoder:(NBEncoder *)encoder make:(NmbEncoder *(^)(void))make what:(NSStri
+   MTLRenderPassDepthAttachmentDescriptor *da=d.depthAttachment;
+   MTLRenderPassStencilAttachmentDescriptor *sa=d.stencilAttachment;
+   if(!attachment(da,pass.depth,8) || !attachment(sa,pass.stencil,9)){[self refuse:@"foreign depth/stencil attachment"];return nil;}
+-  if(pass.depth.texture){pass.depth.clear[0]=da.clearDepth;pass.depth.resolve_filter=da.depthResolveFilter;}
++  if(pass.depth.texture){pass.depth.clear[0]=da.clearDepth;pass.depth.resolve_filter=MTLMultisampleDepthResolveFilterSample0;}
+   if(pass.stencil.texture){pass.stencil.clear[0]=sa.clearStencil;pass.stencil.resolve_filter=sa.stencilResolveFilter;}
+  }
+  pass.width=d.renderTargetWidth;pass.height=d.renderTargetHeight;pass.array_length=d.renderTargetArrayLength;pass.samples=singleSample() && d.defaultRasterSampleCount?1:d.defaultRasterSampleCount;
+@@ -5051,14 +5118,17 @@ - (id)encoder:(NBEncoder *)encoder make:(NmbEncoder *(^)(void))make what:(NSStri
+   pass.visibility=[(NBBuffer *)d.visibilityResultBuffer handle];
+  }
+  if(self.committed){[self refuse:@"renderCommandEncoder after commit"];return nil;}
+- NmbCommandBuffer *handle=_handle;
++ [self holdCalls];
+  const uint64_t mkT0=_cpuProf.active?cpuProfNowNs():0;
+  m47_pool::initOnce();
+  NBRenderEncoder *encoder=[NBRenderEncoder new];
+  encoder.commandBuffer=self;
+  if(!resolveCopies.empty())encoder->_resolveCopies=new std::vector<SingleSampleCopy>(std::move(resolveCopies));
+- if(!gEncodeThread || onEncodeQueue()) {
+-  NmbEncoder *eh=nmb_render_encoder_new(handle,&pass);
++ if(_held){
++  ENCODE([self settleIndirectFor:encoder];encoder->_handle=nmb_render_encoder_new(self.handle,&pass);
++         if(!encoder->_handle)[self refuse:[NSString stringWithFormat:@"renderCommandEncoder: %@",lastError()]]);
++ } else if(!gEncodeThread || onEncodeQueue()) {
++  NmbEncoder *eh=nmb_render_encoder_new(_handle,&pass);
+   if(!eh)[self refuse:[NSString stringWithFormat:@"renderCommandEncoder: %@",lastError()]];
+   encoder->_handle=eh;
+  } else if(__builtin_expect(!diagOn(),1)) {
+@@ -5067,14 +5137,14 @@ - (id)encoder:(NBEncoder *)encoder make:(NmbEncoder *(^)(void))make what:(NSStri
+   const NmbRenderPassDescriptor *passCopy=(const NmbRenderPassDescriptor *)b->allocData(&pass,sizeof pass);
+   __unsafe_unretained NBCommandBuffer *cb=self;
+   __unsafe_unretained NBRenderEncoder *enc=encoder;
+-  b->add([cb,enc,handle,passCopy]{
+-   NmbEncoder *eh=nmb_render_encoder_new(handle,passCopy);
++  b->add([cb,enc,passCopy]{
++   NmbEncoder *eh=nmb_render_encoder_new(cb.handle,passCopy);
+    if(__builtin_expect(!eh,0))[cb refuse:[NSString stringWithFormat:@"renderCommandEncoder: %@",lastError()]];
+    enc->_handle=eh;
+   });
+   if(b->count>=128)encodeFlush();
+  } else {
+-  ENCODE(NmbEncoder *eh=nmb_render_encoder_new(handle,&pass);
++  ENCODE(NmbEncoder *eh=nmb_render_encoder_new(self.handle,&pass);
+          if(!eh)[self refuse:[NSString stringWithFormat:@"renderCommandEncoder: %@",lastError()]];
+          encoder->_handle=eh);
+  }
+@@ -5280,7 +5350,9 @@ - (void)commit {
+   _cpuProf.objcFlushCalls=tCpuProfFlushCalls-_cpuProf.flushCallsStart;
+   _cpuProf.objcEndEncFlushes=tCpuProfEndEncFlushes-_cpuProf.endEncFlushStart;
+  }
+- ENCODE([self submit]);
++ EncodeBatch *held=_held;_held=nullptr;
++ ENCODE(if(held){held->run();delete held;if(self.indirectWritten)[self noteIndirectSources];}
++        [self submit]);
+  encodeFlush();
+ }
+ // The runtime's half of a commit, on the encoding thread after the command buffer's encoders.
+@@ -5664,6 +5736,7 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NBRenderDescriptor *
+       (uint64_t)a.rgbBlendOperation,(uint64_t)a.sourceAlphaBlendFactor,(uint64_t)a.destinationAlphaBlendFactor,(uint64_t)a.alphaBlendOperation};
+  }
+  p->depth_format=d.depthAttachmentPixelFormat;p->stencil_format=d.stencilAttachmentPixelFormat;p->samples=singleSample()?1:d.rasterSampleCount;
++ p->alpha_to_coverage=p->samples>1 && d.alphaToCoverageEnabled;p->alpha_to_one=p->samples>1 && d.alphaToOneEnabled;
+  p->topology=d.inputPrimitiveTopology;p->rasterization=d.rasterizationEnabled;
+  if(MTLVertexDescriptor *v=d.vertexDescriptor) {
+   for(unsigned i=0;i<31;i++) {
+@@ -6267,7 +6340,7 @@ static bool computeDescriptor(MTLComputePipelineDescriptor *d,NmbComputePipeline
+  p->linked=linkedStore.data();p->linked_count=linkedStore.size();
+  p->private_linked=privateStore.data();p->private_linked_count=privateStore.size();
+  p->function=[(NBFunction *)d.computeFunction handle];p->max_threads=d.maxTotalThreadsPerThreadgroup;
+- p->multiple_of_execution_width=d.threadGroupSizeIsMultipleOfThreadExecutionWidth;p->indirect=d.supportIndirectCommandBuffers;
++ p->multiple_of_execution_width=d.threadGroupSizeIsMultipleOfThreadExecutionWidth;   // supportIndirectCommandBuffers asks nothing of a pipeline: indirect commands are replayed
+  p->max_call_stack_depth=d.maxCallStackDepth;p->adding_binary_functions=d.supportAddingBinaryFunctions;
+  for(NSUInteger index=0;index<31;++index)p->mutability[index]=d.buffers[index].mutability;
+  return true;
+@@ -6307,14 +6380,354 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
+  return true;
+ }
+ 
++// ---- indirect command buffers ----
++// The GPU has no such buffers here: a command keeps the calls that make it (one per binding, the draw last), and executing the buffer makes
++// them on the encoder. A kernel that encodes a command writes it as a record (lower/access/icb.rs of the translator holds the same offsets),
++// which executing reads: the GPU has to finish the kernel first, so its command buffer is submitted in parts (settleIndirectFor:).
++struct NBIndirectRecord {
++ uint32_t op,barrier;uint64_t pipeline,pointers[3];uint32_t args[11],state[4],biased;float bias[3];uint32_t unused;
++ uint64_t depthStencil;uint32_t memory[8];uint64_t slots[];
++};
++static_assert(offsetof(NBIndirectRecord,state)==84 && offsetof(NBIndirectRecord,depthStencil)==120 && offsetof(NBIndirectRecord,slots)==160,"the translator's Record");
++enum : uint32_t {kIRReset=1,kIRDraw,kIRDrawIndexed,kIRPatches,kIRIndexedPatches,kIRThreadgroups,kIRThreads};
++@interface NBIndirectCommand : NBObject {@public std::map<uint32_t,void (^)(id)> calls;}
++@end
++#define NB_CALL(key,...) {calls[key]=[^(id encoder) {id e=encoder;__VA_ARGS__;} copy];}
++enum : uint32_t {kICState=0,kICBarrier=0x80,kICVertex=0x100,kICFragment=0x200,kICKernel=0x300,kICMemory=0x400,kICDraw=0x1000};
++@implementation NBIndirectCommand
++- (void)reset {calls.clear();}
++- (void)setRenderPipelineState:(id)p NB_CALL(kICState,[e setRenderPipelineState:p])
++- (void)setComputePipelineState:(id)p NB_CALL(kICState,[e setComputePipelineState:p])
++- (void)setDepthStencilState:(id)s NB_CALL(kICState+1,[e setDepthStencilState:s])
++- (void)setCullMode:(MTLCullMode)m NB_CALL(kICState+2,[e setCullMode:m])
++- (void)setFrontFacingWinding:(MTLWinding)w NB_CALL(kICState+3,[e setFrontFacingWinding:w])
++- (void)setTriangleFillMode:(MTLTriangleFillMode)f NB_CALL(kICState+4,[e setTriangleFillMode:f])
++- (void)setDepthClipMode:(MTLDepthClipMode)m NB_CALL(kICState+5,[e setDepthClipMode:m])
++- (void)setDepthBias:(float)b slopeScale:(float)s clamp:(float)c NB_CALL(kICState+6,[e setDepthBias:b slopeScale:s clamp:c])
++- (void)setBarrier NB_CALL(kICBarrier,if([e respondsToSelector:@selector(dispatchType)])
++ [(id<MTLComputeCommandEncoder>)e memoryBarrierWithScope:MTLBarrierScopeBuffers|MTLBarrierScopeTextures])
++- (void)clearBarrier {calls.erase(kICBarrier);}
++- (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i NB_CALL(kICVertex+(uint32_t)i,[e setVertexBuffer:b offset:o atIndex:i])
++- (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i NB_CALL(kICFragment+(uint32_t)i,[e setFragmentBuffer:b offset:o atIndex:i])
++- (void)setKernelBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i NB_CALL(kICKernel+(uint32_t)i,[(id<MTLComputeCommandEncoder>)e setBuffer:b offset:o atIndex:i])
++- (void)setThreadgroupMemoryLength:(NSUInteger)n atIndex:(NSUInteger)i NB_CALL(kICMemory+(uint32_t)i,[(id<MTLComputeCommandEncoder>)e setThreadgroupMemoryLength:n atIndex:i])
++- (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n instanceCount:(NSUInteger)i baseInstance:(NSUInteger)b
++ NB_CALL(kICDraw,if(n && i)[e drawPrimitives:t vertexStart:s vertexCount:n instanceCount:i baseInstance:b])
++- (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)k indexBuffer:(id<MTLBuffer>)x indexBufferOffset:(NSUInteger)o
++                instanceCount:(NSUInteger)i baseVertex:(NSInteger)v baseInstance:(NSUInteger)b
++ NB_CALL(kICDraw,if(n && i)[e drawIndexedPrimitives:t indexCount:n indexType:k indexBuffer:x indexBufferOffset:o instanceCount:i baseVertex:v baseInstance:b])
++- (void)drawPatches:(NSUInteger)n patchStart:(NSUInteger)s patchCount:(NSUInteger)c patchIndexBuffer:(id<MTLBuffer>)x patchIndexBufferOffset:(NSUInteger)o
++      instanceCount:(NSUInteger)i baseInstance:(NSUInteger)b tessellationFactorBuffer:(id<MTLBuffer>)f tessellationFactorBufferOffset:(NSUInteger)fo
++ tessellationFactorBufferInstanceStride:(NSUInteger)stride
++ NB_CALL(kICDraw,[e setTessellationFactorBuffer:f offset:fo instanceStride:stride];
++  if(c && i)[e drawPatches:n patchStart:s patchCount:c patchIndexBuffer:x patchIndexBufferOffset:o instanceCount:i baseInstance:b])
++- (void)drawIndexedPatches:(NSUInteger)n patchStart:(NSUInteger)s patchCount:(NSUInteger)c patchIndexBuffer:(id<MTLBuffer>)x patchIndexBufferOffset:(NSUInteger)o
++   controlPointIndexBuffer:(id<MTLBuffer>)p controlPointIndexBufferOffset:(NSUInteger)po instanceCount:(NSUInteger)i baseInstance:(NSUInteger)b
++  tessellationFactorBuffer:(id<MTLBuffer>)f tessellationFactorBufferOffset:(NSUInteger)fo tessellationFactorBufferInstanceStride:(NSUInteger)stride
++ NB_CALL(kICDraw,[e setTessellationFactorBuffer:f offset:fo instanceStride:stride];
++  if(c && i)[e drawIndexedPatches:n patchStart:s patchCount:c patchIndexBuffer:x patchIndexBufferOffset:o controlPointIndexBuffer:p
++             controlPointIndexBufferOffset:po instanceCount:i baseInstance:b])
++- (void)concurrentDispatchThreads:(MTLSize)t threadsPerThreadgroup:(MTLSize)g
++ NB_CALL(kICDraw,if(t.width && t.height && t.depth)[(id<MTLComputeCommandEncoder>)e dispatchThreads:t threadsPerThreadgroup:g])
++- (void)concurrentDispatchThreadgroups:(MTLSize)t threadsPerThreadgroup:(MTLSize)g
++ NB_CALL(kICDraw,if(t.width && t.height && t.depth)[(id<MTLComputeCommandEncoder>)e dispatchThreadgroups:t threadsPerThreadgroup:g])
++@end
++@interface NBIndirectCommandBuffer : NBObject <NBIndirectWritten> {
++ std::vector<NBIndirectCommand *> _commands;std::mutex _lock;MTLResourceOptions _options;
++ uint32_t _slots,_fragmentSlots;id<MTLBuffer> _records;   // made when a shader may reach them: 24 bytes of header, then a record a command
++}
++@property(weak) NBCommandBuffer *writer;
++- (NBIndirectCommand *)command:(NSUInteger)index make:(bool)make;
++@end
++@implementation NBIndirectCommandBuffer
++- (instancetype)initWithCount:(NSUInteger)count options:(MTLResourceOptions)options slots:(NSUInteger)slots fragment:(NSUInteger)fragment {
++ if((self=[super init])){_commands.resize(count);_options=options;_slots=(uint32_t)MIN(slots,31);_fragmentSlots=(uint32_t)MIN(fragment,31);}
++ return self;
++}
++- (NSUInteger)stride {return sizeof(NBIndirectRecord)+8*(_slots+_fragmentSlots);}
++- (MTLResourceID)gpuResourceID {
++ std::lock_guard<std::mutex> lock(_lock);
++ if(!_records) {
++  _records=[(id<MTLDevice>)self.device newBufferWithLength:24+_commands.size()*self.stride options:MTLResourceStorageModeShared];
++  const uint32_t header[4]={(uint32_t)_commands.size(),_slots,_fragmentSlots,(uint32_t)self.stride};
++  if(_records)memcpy(_records.contents,header,sizeof header);
++ }
++ return (MTLResourceID){_records.gpuAddress};
++}
++- (NBIndirectRecord *)record:(NSUInteger)index {return _records?(NBIndirectRecord *)((uint8_t *)_records.contents+24+index*self.stride):nullptr;}
++- (void)writtenBy:(NBCommandBuffer *)commands {
++ if(self.writer==commands && commands.indirectWritten)return;
++ self.writer=commands;
++ if(!commands.indirectWritten)commands.indirectWritten=[NSMutableArray array];
++ [commands.indirectWritten addObject:self];
++}
++// Waits for the kernel that writes the records, before `commands` reads or changes them.
++- (void)settleFor:(NBCommandBuffer *)commands {
++ NBCommandBuffer *writer=self.writer;if(!writer)return;
++ if(writer==commands){NBLOG(@"native-metal: indirect commands used in the encoder that writes them");return;}
++ if(!writer.submitted){[commands refuse:@"indirect commands of a command buffer not committed"];return;}
++ nmb_command_buffer_wait(writer.handle,5000);self.writer=nil;
++}
++- (NBIndirectCommand *)command:(NSUInteger)index make:(bool)make {
++ std::lock_guard<std::mutex> lock(_lock);
++ if(index>=_commands.size())return nil;
++ if(!_commands[index] && make)_commands[index]=[NBIndirectCommand new];
++ return _commands[index];
++}
++- (NSUInteger)size {return _commands.size();}
++- (id)indirectRenderCommandAtIndex:(NSUInteger)index {return [self command:index make:true];}
++- (id)indirectComputeCommandAtIndex:(NSUInteger)index {return [self command:index make:true];}
++- (void)resetWithRange:(NSRange)range {
++ for(NSUInteger i=range.location;i<MIN(NSMaxRange(range),_commands.size());i++) {
++  [[self command:i make:false] reset];
++  if(NBIndirectRecord *record=[self record:i])memset(record,0,self.stride);
++ }
++}
++- (void)copyRange:(NSRange)range to:(NBIndirectCommandBuffer *)to index:(NSUInteger)index {
++ for(NSUInteger i=0;i<range.length;i++) {
++  NBIndirectCommand *from=[self command:range.location+i make:false],*made=[to command:index+i make:from!=nil];
++  if(from)made->calls=from->calls;else [made reset];
++  NBIndirectRecord *source=[self record:range.location+i];
++  if(source && to.size>index+i){(void)to.gpuResourceID;if(NBIndirectRecord *record=[to record:index+i])memcpy(record,source,MIN(self.stride,to.stride));}
++ }
++}
++- (void)replay:(NSRange)range on:(id)encoder {
++ const NSUInteger end=MIN(NSMaxRange(range),_commands.size());
++ std::map<uint64_t,NBBuffer *> buffers;
++ if(_records){std::lock_guard<std::mutex> lock(gAddressedLock);for(auto &b:gAddressed)if(NBBuffer *live=b.second)buffers[b.first]=live;}
++ for(NSUInteger i=range.location;i<end;i++) {
++  NBIndirectCommand *command=[self command:i make:false];
++  const NBIndirectRecord *record=[self record:i];const uint32_t op=record?record->op:0;
++  if(op==kIRReset || (!op && !(command && command->calls.count(kICDraw))))continue;
++  if(command)for(auto &call:command->calls)if(call.first<kICDraw || !record)call.second(encoder);
++  if(record)[self replayRecord:record on:encoder buffers:buffers];
++  if(record && !op)command->calls[kICDraw](encoder);
++ }
++}
++- (void)replayRecord:(const NBIndirectRecord *)r on:(id)e buffers:(const std::map<uint64_t,NBBuffer *> &)buffers {
++ NSUInteger at=0;
++ auto find=[&](uint64_t address)->id<MTLBuffer> {
++  auto it=buffers.upper_bound(address);at=0;
++  if(!address || it==buffers.begin())return nil;
++  --it;at=address-it->first;
++  if(at<it->second.length)return (id<MTLBuffer>)it->second;
++  NBLOG(@"native-metal: an indirect command names a buffer nobody declared");at=0;return nil;
++ };
++ const bool compute=[e isKindOfClass:[NBComputeEncoder class]];const uint32_t *a=r->args;
++ if(id state=stateOf(r->pipeline)){if(compute)[e setComputePipelineState:state];else [e setRenderPipelineState:state];}
++ if(id state=stateOf(r->depthStencil))[e setDepthStencilState:state];
++ if(r->state[0])[e setCullMode:(MTLCullMode)(r->state[0]-1)];
++ if(r->state[1])[e setFrontFacingWinding:(MTLWinding)(r->state[1]-1)];
++ if(r->state[2])[e setTriangleFillMode:(MTLTriangleFillMode)(r->state[2]-1)];
++ if(r->state[3])[e setDepthClipMode:(MTLDepthClipMode)(r->state[3]-1)];
++ if(r->biased)[e setDepthBias:r->bias[0] slopeScale:r->bias[1] clamp:r->bias[2]];
++ for(uint32_t i=0;i<_slots+_fragmentSlots;i++) {
++  if(!r->slots[i])continue;
++  id<MTLBuffer> b=find(r->slots[i]);
++  if(compute)[(id<MTLComputeCommandEncoder>)e setBuffer:b offset:at atIndex:i];
++  else if(i<_slots)[e setVertexBuffer:b offset:at atIndex:i];else [e setFragmentBuffer:b offset:at atIndex:i-_slots];
++ }
++ if(compute) {
++  id<MTLComputeCommandEncoder> c=e;
++  for(uint32_t i=0;i<8;i++)if(r->memory[i])[c setThreadgroupMemoryLength:r->memory[i] atIndex:i];
++  if(r->barrier)[c memoryBarrierWithScope:MTLBarrierScopeBuffers|MTLBarrierScopeTextures];
++  if((r->op!=kIRThreadgroups && r->op!=kIRThreads) || !a[0] || !a[1] || !a[2])return;
++  const MTLSize grid=MTLSizeMake(a[0],a[1],a[2]),group=MTLSizeMake(a[3],a[4],a[5]);
++  if(r->op==kIRThreads)[c dispatchThreads:grid threadsPerThreadgroup:group];else [c dispatchThreadgroups:grid threadsPerThreadgroup:group];
++  return;
++ }
++ if(r->op==kIRDraw && a[2] && a[3])
++  [e drawPrimitives:(MTLPrimitiveType)a[0] vertexStart:a[1] vertexCount:a[2] instanceCount:a[3] baseInstance:a[4]];
++ if(r->op==kIRDrawIndexed && a[1] && a[2])if(id<MTLBuffer> index=find(r->pointers[0]))
++  [e drawIndexedPrimitives:(MTLPrimitiveType)a[0] indexCount:a[1] indexType:a[5]?MTLIndexTypeUInt32:MTLIndexTypeUInt16 indexBuffer:index indexBufferOffset:at
++             instanceCount:a[2] baseVertex:(int32_t)a[3] baseInstance:a[4]];
++ if((r->op==kIRPatches || r->op==kIRIndexedPatches) && a[2] && a[3]) {
++  id<MTLBuffer> factors=find(r->pointers[2]);[e setTessellationFactorBuffer:factors offset:at instanceStride:a[5]];
++  id<MTLBuffer> patches=find(r->pointers[0]);const NSUInteger patchesAt=at;
++  if(r->op==kIRPatches)[e drawPatches:a[0] patchStart:a[1] patchCount:a[2] patchIndexBuffer:patches patchIndexBufferOffset:at instanceCount:a[3] baseInstance:a[4]];
++  else {
++   id<MTLBuffer> points=find(r->pointers[1]);
++   [e drawIndexedPatches:a[0] patchStart:a[1] patchCount:a[2] patchIndexBuffer:patches patchIndexBufferOffset:patchesAt controlPointIndexBuffer:points
++      controlPointIndexBufferOffset:at instanceCount:a[3] baseInstance:a[4]];
++  }
++ }
++}
++- (MTLResourceOptions)resourceOptions {return _options;}
++- (MTLStorageMode)storageMode {return (MTLStorageMode)((_options&MTLResourceStorageModeMask)>>MTLResourceStorageModeShift);}
++- (MTLCPUCacheMode)cpuCacheMode {return (MTLCPUCacheMode)(_options&MTLResourceCPUCacheModeMask);}
++- (MTLHazardTrackingMode)hazardTrackingMode {return MTLHazardTrackingModeTracked;}
++- (NSUInteger)allocatedSize {return _commands.size()*128;}
++- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state {(void)state;return MTLPurgeableStateNonVolatile;}
++- (id<MTLHeap>)heap {return nil;}
++- (NSUInteger)heapOffset {return 0;}
++- (void)makeAliasable {}
++- (BOOL)isAliasable {return NO;}
++@end
++@implementation NBEncoder (Indirect)
++- (void)executeCommandsInBuffer:(id)buffer withRange:(NSRange)range {
++ if(![buffer isKindOfClass:[NBIndirectCommandBuffer class]]){[self.commandBuffer refuse:@"foreign indirect command buffer"];return;}
++ ENCODE([(NBIndirectCommandBuffer *)buffer settleFor:self.commandBuffer];[(NBIndirectCommandBuffer *)buffer replay:range on:self]);
++}
++- (void)executeCommandsInBuffer:(id)buffer indirectBuffer:(id<MTLBuffer>)ranges indirectBufferOffset:(NSUInteger)offset {
++ if(!self.commandBuffer->_held || !ranges || offset+8>ranges.length){[self.commandBuffer refuse:@"no indirect command range"];return;}
++ [self.commandBuffer own:ranges];
++ id<MTLBuffer> copy=[(id<MTLDevice>)self.device newBufferWithLength:8 options:MTLResourceStorageModeShared];
++ if(!self.indirectRanges)self.indirectRanges=[NSMutableArray array];
++ [self.indirectRanges addObject:@[ranges,@(offset),copy]];
++ ENCODE(MTLIndirectCommandBufferExecutionRange r;memcpy(&r,copy.contents,sizeof r);[self executeCommandsInBuffer:buffer withRange:NSMakeRange(r.location,r.length)]);
++}
++- (void)resetCommandsInBuffer:(NBIndirectCommandBuffer *)buffer withRange:(NSRange)range {ENCODE([buffer settleFor:self.commandBuffer];[buffer resetWithRange:range]);}
++- (void)copyIndirectCommandBuffer:(NBIndirectCommandBuffer *)source sourceRange:(NSRange)range destination:(NBIndirectCommandBuffer *)destination
++                 destinationIndex:(NSUInteger)index {
++ ENCODE([source settleFor:self.commandBuffer];[destination settleFor:self.commandBuffer];[source copyRange:range to:destination index:index]);
++}
++- (void)optimizeIndirectCommandBuffer:(id)buffer withRange:(NSRange)range {(void)buffer;(void)range;}
++@end
++@implementation NBCommandBuffer (Indirect)
++// The buffers this command buffer's kernels had in their hands: the ones their addresses may lead back to.
++- (void)noteIndirectSources {
++ for(id owned in [self.resourceOwners copy])if([owned isKindOfClass:[NBBuffer class]])(void)[(NBBuffer *)owned gpuAddress];
++}
++// A program may write what its commands read until it commits, so nothing may run before: the calls wait for the commit, and the parts run then.
++- (void)holdCalls {if(!_held && gHasIndirect && !onEncodeQueue())_held=new EncodeBatch;}
++// Before `encoder` begins: if a kernel wrote commands, or the encoder reads execution ranges, what was encoded so far runs now, with a copy
++// of the ranges, and the rest goes into a new runtime command buffer.
++- (void)settleIndirectFor:(NBEncoder *)encoder {
++ if(!_indirectWritten && !encoder.indirectRanges)return;
++ [self noteIndirectSources];
++ NmbCommandBuffer *first=self.handle;
++ if(encoder.indirectRanges) {
++  NmbEncoder *blit=nmb_blit_encoder_new(first);bool ok=blit;
++  for(NSArray *range in encoder.indirectRanges)
++   ok=ok && nmb_blit_copy_buffer(blit,[(NBBuffer *)range[0] handle],[range[1] unsignedLongLongValue],[(NBBuffer *)range[2] handle],0,8);
++  if(!ok || !nmb_encoder_end(blit))[self refuse:[@"indirect command range: " stringByAppendingString:lastError()]];
++ }
++ flushSurfaces(self.surfaces);
++ if(!nmb_command_buffer_commit(first) || nmb_command_buffer_wait(first,5000)!=0)[self refuse:[@"indirect commands: " stringByAppendingString:lastError()]];
++ else if(nmb_command_buffer_status(first)==5){char text[400]="";nmb_command_buffer_error(first,text,sizeof text);[self refuse:[@"indirect commands' kernel: " stringByAppendingString:@(text)]];}
++ NmbCommandBuffer *rest=nmb_command_buffer_new(self.queue.handle);
++ if(!rest){[self refuse:@"no command buffer after an indirect one"];return;}
++ self.handle=rest;nmb_command_buffer_release(first);
++ for(NBObject *resource in self.resourceOwners)[resource keepForCommand:rest];
++ for(NBIndirectCommandBuffer *written in self.indirectWritten)written.writer=nil;
++ self.indirectWritten=nil;
++}
++@end
++
++// ---- parallel render encoder ----
++// Its encoders may be used at once from several threads, a command buffer here has one open encoder: each keeps its calls, and the parent's end
++// makes one pass of each, in the order they were made, the attachments stored and loaded between them.
++@interface NBParallelRenderEncoder : NBObject
++@property(nonatomic,strong) NBCommandBuffer *commandBuffer;
++@property(nonatomic,strong) MTLRenderPassDescriptor *pass;
++@property(nonatomic,strong) NSMutableArray<NBRenderEncoder *> *encoders;
++@end
++@implementation NBParallelRenderEncoder
++- (id<MTLRenderCommandEncoder>)renderCommandEncoder {
++ NBRenderEncoder *encoder=[NBRenderEncoder new];encoder.commandBuffer=self.commandBuffer;encoder->_later=new EncodeBatch;
++ encoder->_tileW=encoder->_tileH=32;
++ @synchronized(self){[self.encoders addObject:encoder];}
++ return (id<MTLRenderCommandEncoder>)encoder;
++}
++- (void)setColorStoreAction:(MTLStoreAction)action atIndex:(NSUInteger)index {self.pass.colorAttachments[index].storeAction=action;}
++- (void)setDepthStoreAction:(MTLStoreAction)action {self.pass.depthAttachment.storeAction=action;}
++- (void)setStencilStoreAction:(MTLStoreAction)action {self.pass.stencilAttachment.storeAction=action;}
++- (void)setColorStoreActionOptions:(MTLStoreActionOptions)options atIndex:(NSUInteger)index {(void)options;(void)index;}
++- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)options {(void)options;}
++- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)options {(void)options;}
++- (void)insertDebugSignpost:(NSString *)s {(void)s;}
++- (void)pushDebugGroup:(NSString *)s {(void)s;}
++- (void)popDebugGroup {}
++- (void)endEncoding {
++ gParallelEncoders--;
++ const NSUInteger count=self.encoders.count;
++ if(!count){[[self.commandBuffer renderCommandEncoderWithDescriptor:self.pass] endEncoding];return;}
++ for(NSUInteger i=0;i<count;i++) {
++  MTLRenderPassDescriptor *pass=[self.pass copy];
++  for(unsigned k=0;k<10;k++) {
++   MTLRenderPassAttachmentDescriptor *a=k<8?(MTLRenderPassAttachmentDescriptor *)pass.colorAttachments[k]:k==8?(MTLRenderPassAttachmentDescriptor *)pass.depthAttachment:pass.stencilAttachment;
++   if(!a.texture)continue;
++   if(i)a.loadAction=MTLLoadActionLoad;
++   if(i+1<count)a.storeAction=MTLStoreActionStore;
++  }
++  NBRenderEncoder *encoder=self.encoders[i],*made=(NBRenderEncoder *)[self.commandBuffer renderCommandEncoderWithDescriptor:pass];
++  EncodeBatch *calls=encoder->_later;encoder->_later=nullptr;made.indirectRanges=encoder.indirectRanges;
++  auto pour=[encoder,made,calls]{
++   encoder->_handle=made->_handle;made->_handle=nullptr;std::swap(encoder->_resolveCopies,made->_resolveCopies);
++   calls->run();delete calls;
++  };
++  if(EncodeBatch *held=self.commandBuffer->_held)held->add(pour);else {encodeDrain();pour();}
++ }
++ [self.encoders removeAllObjects];
++}
++@end
++@implementation NBCommandBuffer (Parallel)
++- (id<MTLParallelRenderCommandEncoder>)parallelRenderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d {
++ NBParallelRenderEncoder *parent=[NBParallelRenderEncoder new];parent.commandBuffer=self;parent.pass=[d copy];parent.encoders=[NSMutableArray array];
++ gParallelEncoders++;return (id<MTLParallelRenderCommandEncoder>)parent;
++}
++- (void)useResidencySet:(id)set {(void)set;}
++- (void)useResidencySets:(const id __unsafe_unretained [])sets count:(NSUInteger)count {(void)sets;(void)count;}
++@end
++
++// ---- residency sets ----
++// Every allocation is always resident here: a set only remembers its members.
++@interface NBResidencySet : NBObject {NSMutableSet *_members;}
++@end
++@implementation NBResidencySet
++- (instancetype)init {if((self=[super init]))_members=[NSMutableSet set];return self;}
++- (void)addAllocation:(id)a {@synchronized(self){if(a)[_members addObject:a];}}
++- (void)addAllocations:(const id __unsafe_unretained [])a count:(NSUInteger)n {for(NSUInteger i=0;i<n;i++)[self addAllocation:a[i]];}
++- (void)removeAllocation:(id)a {@synchronized(self){if(a)[_members removeObject:a];}}
++- (void)removeAllocations:(const id __unsafe_unretained [])a count:(NSUInteger)n {for(NSUInteger i=0;i<n;i++)[self removeAllocation:a[i]];}
++- (void)removeAllAllocations {@synchronized(self){[_members removeAllObjects];}}
++- (BOOL)containsAllocation:(id)a {@synchronized(self){return a && [_members containsObject:a];}}
++- (NSArray *)allAllocations {@synchronized(self){return _members.allObjects;}}
++- (NSUInteger)allocationCount {@synchronized(self){return _members.count;}}
++- (uint64_t)allocatedSize {uint64_t n=0;for(id<MTLResource> a in self.allAllocations)n+=a.allocatedSize;return n;}
++- (void)commit {}
++- (void)requestResidency {}
++- (void)endResidency {}
++@end
++@implementation NBQueue (Residency)
++- (void)addResidencySet:(id)set {(void)set;}
++- (void)addResidencySets:(const id __unsafe_unretained [])sets count:(NSUInteger)count {(void)sets;(void)count;}
++- (void)removeResidencySet:(id)set {(void)set;}
++- (void)removeResidencySets:(const id __unsafe_unretained [])sets count:(NSUInteger)count {(void)sets;(void)count;}
++@end
++
+ // The target's own _MTLDevice method that writes stitching graphs as the DAG text Metal's compiler reads (the base class of the device).
+ @protocol NBOriginalStitching
+ - (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
++- (id<MTLLibrary>)newLibraryWithDAG:(NSString *)dag functions:(NSArray<id<MTLFunction>> *)functions error:(NSError **)error;
+ @end
+ @interface NBDeviceMethods : NSObject
+ @end
+ static void fillBaseLimits(id device);
++// Does the caller belong to an image with `part` in its path? dladdr searches all symbols of the image, and Metal asks these questions for
++// every texture: that was three quarters of the compositor's time. So the answer is kept for the whole code of each calling image.
++struct CallerCache {struct {uintptr_t from,to;bool yes;} image[16];std::atomic<unsigned> count;std::mutex lock;};
++static bool calledFrom(const void *address,const char *part,CallerCache &cache) {
++ const uintptr_t at=(uintptr_t)ptrauth_strip(address,ptrauth_key_return_address);
++ for(unsigned i=0,n=cache.count.load(std::memory_order_acquire);i<n;i++)if(at>=cache.image[i].from && at<cache.image[i].to)return cache.image[i].yes;
++ Dl_info info;if(!dladdr((const void *)at,&info) || !info.dli_fname)return false;
++ const bool yes=strstr(info.dli_fname,part);unsigned long size=0;
++ const uint8_t *text=getsegmentdata((const struct mach_header_64 *)info.dli_fbase,"__TEXT",&size);
++ std::lock_guard<std::mutex> hold(cache.lock);
++ const unsigned n=cache.count.load(std::memory_order_relaxed);
++ if(text && n<16) {cache.image[n]={(uintptr_t)text,(uintptr_t)text+size,yes};cache.count.store(n+1,std::memory_order_release);}
++ return yes;
++}
+ @implementation NBDeviceMethods
++- (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)d maxCommandCount:(NSUInteger)count
++                                                                options:(MTLResourceOptions)options {
++ if(!gHasIndirect.exchange(true))gParallelEncoders++;
++ const NSUInteger slots=MAX(d.maxVertexBufferBindCount,d.maxKernelBufferBindCount);
++ return (id<MTLIndirectCommandBuffer>)[[NBIndirectCommandBuffer alloc] initWithCount:count options:options slots:slots fragment:d.maxFragmentBufferBindCount];
++}
++- (id)newResidencySetWithDescriptor:(MTLResidencySetDescriptor *)d error:(NSError **)error {
++ if(error)*error=nil;NBResidencySet *set=[NBResidencySet new];set.label=d.label;return set;
++}
+ - (NSString *)name {return gName;}
+ // MPSCore reads the GPU core count of every Apple GPU family (no count: no MPS device, and its image cache is nil); the Adreno's
+ // shader processors count as eight cores, which only sizes MPS's kernel choices.
+@@ -6375,10 +6788,10 @@ - (NSString *)productName {return gName;}
+ // The system's OpenGL renderer stops on a vendor it does not know ("Unknown GPU!!") unless the device is Apple5 or later: it alone reads a
+ // name with a desktop vendor in it and takes that vendor's ordinary path.
+ - (NSString *)vendorName {
+- char name[64]={};nmb_device_vendor_name(gDevice,name,sizeof name);
+- Dl_info caller;
+- if(dladdr(__builtin_return_address(0),&caller) && caller.dli_fname && strstr(caller.dli_fname,"/AppleMetalOpenGLRenderer"))strlcat(name," (as NVIDIA)",sizeof name);
+- return [NSString stringWithUTF8String:name];
++ static NSString *names[2];static dispatch_once_t once;static CallerCache cache;
++ dispatch_once(&once,^{char name[64]={};nmb_device_vendor_name(gDevice,name,sizeof name);names[0]=[[NSString alloc] initWithUTF8String:name];
++  names[1]=[[NSString alloc] initWithFormat:@"%s (as NVIDIA)",name];});
++ return names[calledFrom(__builtin_return_address(0),"/AppleMetalOpenGLRenderer",cache)];
+ }
+ - (MTLSize)maxThreadsPerThreadgroup {
+  uint64_t s[3]={};if(!nmb_device_max_threads_per_threadgroup(gDevice,s))NBLOG(@"native-metal: maxThreadsPerThreadgroup: %@",lastError());
+@@ -6654,6 +7067,39 @@ - (void)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)opt
+   if(handler)handler(library,error);
+  });
+ }
++// A function with constant values, for stitching: the front end's request 15 (MTLSpecializeFunctionToArchive) gives a metallib of it with
++// the constants in place. The header holds offsets and sizes of what follows it: the constants (their count, then index, type and packed
++// bytes of each), the name, the wrapped bitcode, a new name; its two digests only name the request and stay zero.
++static NSData *stitchableBitcode(id<MTLDevice> device,NBFunction *function,NSString **failure) {
++ NSData *bitcode=functionBitcode(function);
++ NSArray *values=[function.constantValues newIndexedConstantArray];
++ const bool renamed=function.sourceName && ![function.sourceName isEqualToString:function.name];   // MTLFunctionDescriptor.specializedName
++ if(!bitcode || (!values.count && !renamed))return bitcode;
++ std::vector<uint8_t> r(0x128,0);
++ auto put=[&](const void *b,size_t n){r.insert(r.end(),(const uint8_t *)b,(const uint8_t *)b+n);};
++ auto at=[&](size_t offset,uint32_t v){memcpy(r.data()+offset,&v,4);};
++ auto align=[&]{while(r.size()&7)r.push_back(0);};
++ const uint32_t count=(uint32_t)values.count;put(&count,4);
++ for(id<NBOriginalConstantValue> v in values) {
++  const uint16_t index=(uint16_t)v.index;const uint8_t type=(uint8_t)v.dataType;
++  put(&index,2);put(&type,1);put(v.data,constantBytes(v.dataType));
++ }
++ at(0,0x06800000);at(4,0x06800440);at(8,0x128);at(12,(uint32_t)r.size()-0x128);at(16,(uint32_t)r.size());align();at(24,(uint32_t)r.size());
++ at(0x28,0x7c);at(0x2c,0x7c);
++ const char *name=(function.sourceName?:function.name).UTF8String;
++ at(0x58,(uint32_t)r.size());at(0x5c,(uint32_t)strlen(name)+1);put(name,strlen(name)+1);align();
++ at(0x60,(uint32_t)r.size());at(0x64,(uint32_t)bitcode.length);put(bitcode.bytes,bitcode.length);align();
++ for(size_t end:{0x68,0x94,0xa4})at(end,(uint32_t)r.size());
++ if(renamed){const char *own=function.name.UTF8String;at(0xa8,(uint32_t)r.size());at(0xac,(uint32_t)strlen(own)+1);put(own,strlen(own)+1);align();}
++ at(0x114,(uint32_t)r.size());
++ at(0xd8,15);at(0xdc,15);at(0xe0,32024);at(0xe4,8);at(0x110,1);
++ NSString *warnings=nil;NSData *metallib=codeGenRequest(15,r,&warnings,failure);
++ if(!metallib)return nil;
++ NSError *error=nil;
++ NBLibrary *library=(NBLibrary *)[device newLibraryWithData:dispatch_data_create(metallib.bytes,metallib.length,nullptr,^{(void)metallib;}) error:&error];
++ NBFunction *made=[NBFunction new];made.library=library;made.name=made.sourceName=function.name;
++ return library?functionBitcode(made):nil;
++}
+ // Function stitching (Core Image makes its kernels so: a DAG of ci_stdlib_stitchable's functions with builtin and buffer nodes) is the
+ // front end's request 14, as Metal's own MTLLibraryBuilder writes it: u32 fourcc tags, 'dag ' and the graphs' DAG text NUL-terminated,
+ // 'numf' and the u32 count of functions, then for each function 'bitc', the u32 size and its wrapped bitcode. The reply is a metallib
+@@ -6661,7 +7107,10 @@ - (void)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)opt
+ - (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d error:(NSError **)error {
+  NSArray<MTLFunctionStitchingGraph *> *graphs=d.functionGraphs;NSArray<id<MTLFunction>> *functions=d.functions;
+  if(!graphs.count || !functions.count){if(error)*error=nbError(@"a stitched library needs graphs and functions");return nil;}
+- NSString *dag=[(id<NBOriginalStitching>)self newDagStringWithGraphs:graphs];
++ return [(id)self newLibraryWithDAG:[(id<NBOriginalStitching>)self newDagStringWithGraphs:graphs] functions:functions error:error];
++}
++// MPSGraph writes the text itself.
++- (id<MTLLibrary>)newLibraryWithDAG:(NSString *)dag functions:(NSArray<id<MTLFunction>> *)functions error:(NSError **)error {
+  if(!dag.length){if(error)*error=nbError(@"the stitching graphs have no DAG text");return nil;}
+  std::vector<uint8_t> request;
+  auto word=[&](uint32_t v){const uint8_t *b=(const uint8_t *)&v;request.insert(request.end(),b,b+4);};
+@@ -6669,8 +7118,9 @@ - (void)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)opt
+  word(0x64616720 /* 'dag ' */);request.insert(request.end(),text,text+strlen(text)+1);
+  word(0x6e756d66 /* 'numf' */);word((uint32_t)functions.count);
+  for(id function in functions) {
+-  NSData *bitcode=[function isKindOfClass:[NBFunction class]]?functionBitcode((NBFunction *)function):nil;
+-  if(!bitcode){if(error)*error=nbError([NSString stringWithFormat:@"stitched function %@ has no bitcode here",[function name]]);return nil;}
++  NSString *why=nil;
++  NSData *bitcode=[function isKindOfClass:[NBFunction class]]?stitchableBitcode((id<MTLDevice>)self,(NBFunction *)function,&why):nil;
++  if(!bitcode){if(error)*error=nbError([NSString stringWithFormat:@"stitched function %@ has no bitcode here %@",[function name],why?:@""]);return nil;}
+   word(0x62697463 /* 'bitc' */);word((uint32_t)bitcode.length);
+   const uint8_t *b=(const uint8_t *)bitcode.bytes;request.insert(request.end(),b,b+bitcode.length);
+  }
+@@ -7014,8 +7464,8 @@ static uint64_t askAnswer(SEL cmd,NSUInteger arg) {
+ static BOOL (*gFamilyAnswer)(id,SEL,NSUInteger);
+ static BOOL familyForCaller(id self,SEL _cmd,NSUInteger family) {
+  if(family>=1003 && family<2000) {   // MTLGPUFamilyApple3 and up
+-  Dl_info caller;
+-  if(dladdr(__builtin_return_address(0),&caller) && caller.dli_fname && strstr(caller.dli_fname,"/RenderBox.framework/"))return NO;
++  static CallerCache cache;
++  if(calledFrom(__builtin_return_address(0),"/RenderBox.framework/",cache))return NO;
+  }
+  return gFamilyAnswer(self,_cmd,family);
+ }
+diff --git a/bridge/NativeMetalObjects.h b/bridge/NativeMetalObjects.h
+index 2f0be5f..7a22bc2 100644
+--- a/bridge/NativeMetalObjects.h
++++ b/bridge/NativeMetalObjects.h
+@@ -313,6 +313,7 @@ struct NmbRenderPipelineDescriptor {
+     NmbFunction *const *vertex_private_linked; uint64_t vertex_private_linked_count;
+     NmbFunction *const *fragment_linked; uint64_t fragment_linked_count;
+     NmbFunction *const *fragment_private_linked; uint64_t fragment_private_linked_count;
++    uint64_t alpha_to_coverage, alpha_to_one;
+ };
+ NmbRenderPipeline *nmb_render_pipeline_new(NmbDevice *, const struct NmbRenderPipelineDescriptor *);
+ /* Descriptor binaryArchives and MTLPipelineOption bits. NULL options means defaults.
+diff --git a/bridge/NativeMetalObjects.rs b/bridge/NativeMetalObjects.rs
+index de6db2f..116bbc9 100644
+--- a/bridge/NativeMetalObjects.rs
++++ b/bridge/NativeMetalObjects.rs
+@@ -2021,6 +2021,8 @@ pub struct NmbRenderPipelineDescriptor {
+     pub fragment_linked_count: u64,
+     pub fragment_private_linked: *const *mut NmbFunction,
+     pub fragment_private_linked_count: u64,
++    pub alpha_to_coverage: u64,
++    pub alpha_to_one: u64,
+ }
+ 
+ /// A post-tessellation vertex function's state; `tessellates` 0 leaves the descriptor's tessellation unset.
+@@ -2122,6 +2124,8 @@ fn render_descriptor(descriptor: *const NmbRenderPipelineDescriptor) -> Result<R
+         out.depth_format = optional_format(d.depth_format)?;
+         out.stencil_format = optional_format(d.stencil_format)?;
+         out.raster_sample_count = d.samples.max(1) as u32;
++        out.alpha_to_coverage = d.alpha_to_coverage != 0;
++        out.alpha_to_one = d.alpha_to_one != 0;
+         out.input_primitive_topology = raw::<PrimitiveTopologyClass>(d.topology, "topology")?;
+         out.rasterization_enabled = d.rasterization != 0;
+         if d.vertex_inputs != 0 {
+@@ -3093,9 +3097,8 @@ pub extern "C" fn nmb_render_encoder_new(command_buffer: *mut NmbCommandBuffer,
+         pass.render_target_height = narrow(d.height)?;
+         pass.render_target_array_length = narrow(d.array_length)?;
+         pass.default_raster_sample_count = narrow(d.samples)?;
+-        if d.tile_width != 0 || d.tile_height != 0 || d.imageblock_sample_length != 0 || d.threadgroup_memory_length != 0 {
+-            return Err("upstream runtime does not implement tile/imageblock render-pass fields".into());
+-        }
++        // tile_width/height, imageblock_sample_length and threadgroup_memory_length only reserve tile memory: a pass that sets them and runs no
++        // tile function draws the same without (Maps sets them), and a tile function that needs them is refused as its pipeline is made.
+         if !d.visibility.is_null() {
+             pass.visibility_result_buffer = Some((**get(d.visibility)?.0.live()?).clone());
+         }

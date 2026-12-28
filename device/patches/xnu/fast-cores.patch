@@ -1,6 +1,7 @@
 The clutch scheduler takes the lowest numbered idle core and leaves a thread where it last ran. On a board with cores of different
 speed in one processor set, fast-cpus=<mask> names the fast ones: idle fast cores are used first, and a thread that spends its quantum
 on a slow core while a fast one is idle moves there. Without the argument nothing changes.
+processor_idle_time() is for the clock governor of the board (DragonNvme.cpp).
 
 --- a/osfmk/kern/processor.c
 +++ b/osfmk/kern/processor.c
@@ -12,7 +13,28 @@ on a slow core while a fast one is idle moves there. Without the argument nothin
  #include <mach/policy.h>
  #include <mach/processor.h>
  #include <mach/processor_info.h>
-@@ -813,6 +814,11 @@
+@@ -756,6 +757,20 @@
+ 	return pset;
+ }
+ #endif /* __x86_64__ */
+ 
++/* Total idle time of a core, for the board's clock governor. */
++uint64_t processor_idle_time(unsigned cpu);
++uint64_t
++processor_idle_time(unsigned cpu)
++{
++	struct recount_usage usage = { 0 };
++	uint64_t idle = 0;
++	processor_t processor = cpu < MAX_CPUS ? processor_array[cpu] : PROCESSOR_NULL;
++	if (processor != PROCESSOR_NULL) {
++		recount_processor_usage(&processor->pr_recount, &usage, &idle);
++	}
++	return idle;
++}
++
+ /*
+  *	Initialize the given processor_set structure.
+@@ -813,6 +828,11 @@
  	 */
  	pset->perfcontrol_cpu_preferred_bitmask = 0;
  	pset->perfcontrol_cpu_migration_bitmask = 0;

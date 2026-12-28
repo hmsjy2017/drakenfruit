@@ -40,19 +40,27 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 - **Ports**: NVMe, USB, both Ethernet ports
 - **Wireless**, with the module above: Wi-Fi, Bluetooth, AirDrop both ways
 - **App Store** with an Apple Account
+- **Sleep** from the Apple menu and after idle time; a USB keyboard, a mouse or the power button wakes the board. It saves little: 10 W asleep
 - **Keychain**, on a software key store instead of the Secure Enclave
+
+**Costs more power than Linux** when idle: 12 W against 8-9 W. Under full load both take up to 45 W ([measurements](docs/benchmarks.md))
 
 **Does not work**
 
-- Sleep
+- Waking up from sleep by the network or Bluetooth: `sudo pmset -a sleep 0` keeps a board you use remotely awake
 - Updates from System Settings: they are blocked, run the installer again instead
 - Apple Account in System Settings, and so iCloud, iMessage and FaceTime
 - FileVault, Apple Pay and everything else that needs real hardware keys
 - Protected (FairPlay) video
-- Satellite view in Maps: the picture freezes
 - Changing the HDMI mode without a restart
 - Location and the automatic time zone
 - 3.5 mm microphone and jack detection
+
+> [!NOTE]
+> **Metal here is one huge hack: it is Vulkan underneath.** Apple has no driver for the Adreno GPU, so every Metal call and shader is
+> translated to Vulkan as it runs and drawn by Mesa's Turnip, the open Linux driver. That is enough for the desktop, Safari and most apps,
+> but it is slower than a native driver, and not all of Metal is there: some apps and games draw wrong or do not start.
+> [How it works](docs/hardware.md#metal)
 
 Only the 16 GB board was tested, not the 8 and 32 GB ones. What comes next: [roadmap](docs/roadmap.md).
 

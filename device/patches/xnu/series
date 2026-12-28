@@ -21,3 +21,4 @@ kernel-stack.patch
 addon-opendirectory.patch
 app-volume-busy.patch
 system-volume-name.patch
+platform-sleep.patch

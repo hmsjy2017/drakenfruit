@@ -1,18 +1,26 @@
 Wait for the GPU before the CPU copies a frame. The fence timer existed only with direct DPU scanout, so without it a swap was copied while
-the GPU was still drawing it: the screen flickered with half-drawn frames.
+the GPU was still drawing it: the screen flickered with half-drawn frames. Only the work that draws this surface counts: behind another
+application's long command buffers the desktop stood still.
 
 --- a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
 +++ b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
-@@ -1221,3 +1221,7 @@
+@@ -1221,3 +1221,8 @@
          if(mode<2 || !&native_ufs_dpu_map || !&native_ufs_dpu_state || !(native_ufs_dpu_state>>31) || !primary) {
 +            if(IOWorkLoop *loop=getWorkLoop()) {
 +                fenceTimer=IOTimerEventSource::timerEventSource(this,&NativeLegacyDisplay::fenceFired);
 +                if(fenceTimer && loop->addEventSource(fenceTimer)!=kIOReturnSuccess)OSSafeReleaseNULL(fenceTimer);
++                gopSurfaceFence=true;
 +            }
              publishOneLayer();removeProperty("IOMFBDisableFlip");return;
          }
-@@ -3087,3 +3091,3 @@
+@@ -3087,3 +3092,8 @@
 -        if(!nativeFull && directOn && fenceTimer && !latchRequest) {
 +        if((!nativeFull || !directOn) && fenceTimer && !latchRequest) {
-             if(!gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}
+-            if(!gpuWrote(request,nullptr,&pendingE1)) {transferred=true;return;}
++            const uint64_t pages=memory->getLength()/4096;
++            DirectSlot key={};
++            key.physical=memory->getPhysicalSegment(0,nullptr,kIOMemoryMapperNone);
++            key.midPhysical=memory->getPhysicalSegment(pages/2*4096,nullptr,kIOMemoryMapperNone);
++            key.lastPhysical=memory->getPhysicalSegment((pages-1)*4096,nullptr,kIOMemoryMapperNone);
++            if(!gpuWrote(request,&key,&pendingE1)) {transferred=true;return;}
          }

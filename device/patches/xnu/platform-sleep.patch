@@ -1,0 +1,73 @@
+System sleep. On this hardware XNU's own sleep path ends in a WFI loop with no way back. ArmCpu (platform-sleep=1) takes over there: the
+other cores power off through PSCI, the boot core waits for a wake source, returns, and goes on along the ordinary wake path.
+The architectural counter runs during sleep: it is the monotonic clock that gives the time slept. (Not as the sysctl kern.monotonicclock_usecs
+XNU looks for: timed stops setting the time from the network when it exists.)
+
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -1025,5 +1025,7 @@
+ }
+ 
++extern void (*arm64_platform_sleep_hook)(boolean_t boot_cpu);
++
+ __attribute__((noreturn))
+ void
+ ml_arm_sleep(void)
+@@ -1127,6 +1129,10 @@
+ 		}
+ 		arm64_prepare_for_sleep(true, cpu_data_ptr->cpu_number, ml_vtophys(reset_vector_vaddr));
+ #else /* APPLEVIRTUALPLATFORM */
++		if (arm64_platform_sleep_hook != NULL) {
++			arm64_platform_sleep_hook(TRUE);
++			arm_init_cpu(cpu_data_ptr, 0);
++		}
+ 		arm64_prepare_for_sleep(true);
+ #endif /* APPLEVIRTUALPLATFORM */
+ 	} else {
+@@ -1159,6 +1165,9 @@
+ #if APPLEVIRTUALPLATFORM
+ 		arm64_prepare_for_sleep(true, cpu_data_ptr->cpu_number, ml_vtophys(reset_vector_vaddr));
+ #else /* APPLEVIRTUALPLATFORM */
++		if (arm64_platform_sleep_hook != NULL) {
++			arm64_platform_sleep_hook(FALSE);
++		}
+ 		arm64_prepare_for_sleep(true);
+ #endif /* APPLEVIRTUALPLATFORM */
+ 	}
+--- a/osfmk/kern/clock.c
++++ b/osfmk/kern/clock.c
+@@ -260,8 +260,14 @@
+ 	uint64_t mach_time;
+ };
+ 
+-extern int
+-kernel_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen);
++static int
++counter_latched_time(struct latched_time *t)
++{
++	uint64_t count = __builtin_arm_rsr64("CNTVCT_EL0"), hz = __builtin_arm_rsr64("CNTFRQ_EL0");
++	t->monotonic_time_usec = count / hz * USEC_PER_SEC + count % hz * USEC_PER_SEC / hz;
++	t->mach_time = mach_absolute_time();
++	return 0;
++}
+ 
+ #endif /* ENABLE_LEGACY_CLOCK_CODE */
+ /*
+@@ -1059,7 +1065,7 @@
+ 	 * the sleep time.
+ 	 */
+ 	size = sizeof(monotonic_time);
+-	if (kernel_sysctlbyname("kern.monotonicclock_usecs", &monotonic_time, &size, NULL, 0) != 0) {
++	if (counter_latched_time(&monotonic_time) != 0) {
+ 		has_monotonic_clock = 0;
+ 		os_log(OS_LOG_DEFAULT, "%s system does not have monotonic clock\n", __func__);
+ 	} else {
+@@ -1281,7 +1287,7 @@
+ 		 * Get monotonic time with corresponding sys time
+ 		 */
+ 		size = sizeof(monotonic_time);
+-		if (kernel_sysctlbyname("kern.monotonicclock_usecs", &monotonic_time, &size, NULL, 0) != 0) {
++		if (counter_latched_time(&monotonic_time) != 0) {
+ 			panic("%s: could not call kern.monotonicclock_usecs", __func__);
+ 		}
+ 		wake_abs = monotonic_time.mach_time;

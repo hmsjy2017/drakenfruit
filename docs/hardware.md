@@ -60,7 +60,7 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   that keeps running on a slow core to a fast one that became idle.
 - USB (DWC3) and network: rings are in normal memory, snooping is on; ASPM L1 on port 3A is off.
 - Shut Down and Restart in the Apple menu work (PSCI `SYSTEM_OFF` and `SYSTEM_RESET`): the board then takes 0 W and starts with a short
-  press of the button. Sleep is disabled (`sleep-disabled`), the menu item does nothing.
+  press of the button.
 - System updates are blocked: the kernel does not run any program named `softwareupdated` (`deny-by-name.patch`, `deny-exec` in
   `device/board.toml`). An update would replace the system volume with one that this kernel does not match.
   `SoftwareUpdateNotificationManager` is blocked too: it announced a finished update after every start.
@@ -72,8 +72,12 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 - Our change of metal2vulkan (`patches/metal2vulkan-cells.patch`): structures that hold plain data next to an array of textures with an
   index computed by the shader.
 
-- Drawing queued by the GPU itself (indirect command buffers) works only for triangles.
-- The satellite view in Maps freezes: every frame ends with an error of our Metal driver. The cause is not known yet.
+- What works was compared with an M1 by a set of 516 small programs, one per feature or format: 450 give the same result. The rest: ray
+  tracing, mesh shaders, Metal 4, tile shaders and imageblocks, vertex amplification, variable rasterization rate, sparse textures,
+  visible function tables, programmable sample positions, alpha to coverage, extended range (XR) and some packed 16-bit formats, indexed
+  tessellation, HDR photos (they open, colors differ).
+- Turnip (`patches/turnip-a690.patch`): constant buffers are loaded in the shader preamble, and the depth buffer keeps its coarse copy (LRZ)
+  where it was dropped without need.
 - FairPlay video does not play: the system cannot create a key request (error -42966).
 
 ## OpenGL
@@ -129,12 +133,31 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 
 ## GPU frequency and power
 
-The GPU runs at 547 MHz. The kernel argument `gpu-level=8` gives 690 MHz (compute is 25 % faster, textures 12 %), but under full load of
-the GPU and six CPU cores the board took up to 57 W and restarted after four minutes: the firmware reported `PON by SMPL`, a power dip.
-The same load at 547 MHz (up to 52 W, CPU 96 C, GPU 62 C) ran for the whole five minutes. Linux on the same board takes 43-45 W with all
-eight cores and the GPU at 690 MHz loaded, and 8-9 W idle; macOS takes 13-16 W idle. The reason for the idle difference is not known. Core
-sleep through PSCI (`CPU_SUSPEND`) and a lower vote for memory speed did not change it, so they are not in the build. Not tried: turning
-the GPU off between frames. Take a power supply with a reserve; a 90 W one was used here.
+- The GPU runs at 547 MHz and goes to 690 MHz while it is over 70 % busy and the CPU is cooler than 75 C; it goes back above 85 C (`govern()`
+  in `DragonGpu.cpp`). `gpu-level=4` or `8` as a kernel argument fixes the frequency.
+- The temperature condition is there for the power supply: at a constant 690 MHz with six CPU cores loaded the board took up to 57 W and
+  restarted after four minutes, the firmware reported `PON by SMPL`, a power dip. With the governor five minutes of full load stay below
+  44 W (CPU 95 C, GPU 60 C). Take a power supply with a reserve; a 90 W one was used here.
+- CPU clusters drop to about 1.5 GHz when idle and return to the maximum within 5 ms (`cpuGovernor()` in `DragonNvme.cpp`).
+- An idle desktop takes about 12 W, Linux 8-9 W. The reason for the rest is not known. Tried, with next to no effect: NVMe power states and
+  ASPM (kept, as in Linux), the GPU turned off (0.7 W), lower votes for memory, buses and power rails, both UFS controllers off, idle USB 3
+  PHYs suspended. Core sleep through PSCI (`CPU_SUSPEND`) did not help in an early build and was not tried again.
+
+## Sleep
+
+- Suspend to idle: devices are told to sleep, seven cores are turned off through PSCI, the boot core waits in WFI (ArmCpu of UniXNU,
+  `platform-sleep=1`; our part of XNU is `platform-sleep.patch`). `armcpu-edge=1` is required, or the kernel panics before sleep.
+- It takes about 10 W, only 2 W less than an idle desktop: the GPU, the display controller and most clocks stay on. Turning the boot core
+  off as well (`platform-sleep-psci=0x4100c344`) works but saves nothing measurable, and the timer cannot wake the board then.
+- USB (a key or a mouse) and the power button wake the board in under a second; the network and Bluetooth do not. USB devices ask for it
+  through the power event interrupt of DWC3, which needs `SUSPHY` set. The button is bit 7 of the PMIC's PON block: its interrupt goes
+  through the SPMI arbiter to pin 1 of the PDC (SPI 481) and is unmasked only for the time of sleep.
+- UEFI leaves the power events of DWC3 unmasked. Attached like that, their interrupts keep a core busy and cost a frame of latency, so they are
+  masked before the handlers are attached.
+- After sleep the USB controller reports a failed restore on purpose: the stock driver otherwise never restarts the open transfers and the
+  keyboard stays silent. All USB devices are found anew, so a drive that is in use is disconnected.
+- macOS also falls asleep by itself a minute after it turns the display off; `sudo pmset -a sleep 0` prevents that.
+- Tested: 5 cycles in a row, then Ethernet, Wi-Fi scanning, Bluetooth, sound, the NVMe drive and Metal. Not tested: a USB-C monitor.
 
 ## Wi-Fi
 

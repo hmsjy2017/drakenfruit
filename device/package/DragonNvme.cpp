@@ -283,6 +283,15 @@ bool DragonNvme::setup(uint64_t bar)
   if (!adminCommand(identify)) return false;
   copyText(serial, page + 4, 20); copyText(model, page + 24, 40); copyText(firmware, page + 64, 8);
   if (page[77] && (4096u << page[77]) < chunk) chunk = 4096u << page[77];
+  // Autonomous power state transitions, the table as in Linux: for each state the deepest non-operational one whose latency is under
+  // 100 ms, entered after 50 times that latency.
+  uint64_t transitions[32] = {}, target = 0;
+  for (int state = page[265] & 1 ? page[263] & 31 : -1; state >= 0; --state) {
+    const volatile uint32_t *d = reinterpret_cast<const volatile uint32_t *>(page + 2048 + 32 * state);
+    transitions[state] = target;
+    const uint64_t us = uint64_t(d[1]) + d[2];
+    if (d[0] >> 25 & 1 && us <= 100000 && !target) target = uint64_t(state) << 3 | MIN((us + 19) / 20, 0xffffffull) << 8;
+  }
   identify = {};
   identify.op = 6; identify.nsid = 1; identify.prp1 = physical + 0x4000;
   if (!adminCommand(identify)) return false;
@@ -297,6 +306,17 @@ bool DragonNvme::setup(uint64_t bar)
   create.op = 1; create.prp1 = io.sqPhysical; create.dw10 = (kDepth - 1) << 16 | 1; create.dw11 = 1u << 16 | 1;
   if (!adminCommand(create)) return false;
   msi = attachInterrupt(physical);
+  if (transitions[0]) {
+    memcpy(memory + 0x4000, transitions, sizeof transitions);
+    barrier();
+    Command feature = {};
+    feature.op = 9; feature.prp1 = physical + 0x4000; feature.dw10 = 0x0c; feature.dw11 = 1;
+    adminCommand(feature);
+  }
+  if (const uint32_t express = pcie.capability(0x10)) {
+    pcie.dbi.update(0x80, 3, 2);                                    // L1 on both ends of the link, the root port first
+    pcie.config.update(express + 16, 3, 2);
+  }
   IOLog("DragonNvme: %s, %llu blocks of %u, transfer %u KiB, interrupt %d\n", model, blocks, blockBytes, chunk / 1024, msi);
   return true;
 }
@@ -459,6 +479,7 @@ static int hottest(bool gpu)
   }
   return top;
 }
+extern "C" int dragon_cpu_temperature(void) {return hottest(false);}
 static int temperatureSysctl SYSCTL_HANDLER_ARGS
 {
   char text[48];
@@ -467,6 +488,34 @@ static int temperatureSysctl SYSCTL_HANDLER_ARGS
   return sysctl_handle_string(oidp, text, 0, req);
 }
 SYSCTL_PROC(_hw, OID_AUTO, temperature, CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_LOCKED, nullptr, 0, temperatureSysctl, "A", "TSENS, C");
+
+// Core clocks: the firmware leaves both clusters at the maximum, which costs 1.5 W at idle. The lower point (A78C 1440 MHz, X1C 1516 MHz)
+// has almost the lowest voltage already, the ones below save nothing more. Any noticeable work brings the maximum back within 5 ms.
+extern "C" uint64_t processor_idle_time(unsigned cpu);
+static void cpuGovernor(void *, wait_result_t)
+{
+  static const uint8_t kPoint[2][2] = {{11, 20}, {6, 20}};
+  Mmio epss[2];
+  epss[0].map(0x18591000, 0x1000); epss[1].map(0x18592000, 0x1000);
+  uint64_t idle[8] = {}, at = 0;
+  for (unsigned quiet[2] = {}, fast[2] = {1, 1};; IOSleep(5)) {
+    const uint64_t now = mach_absolute_time(), span = now - at;
+    at = now;
+    for (unsigned d = 0; d < 2; ++d) {
+      uint64_t busy = 0;    // of the busiest core
+      for (unsigned i = 4 * d; i < 4 * d + 4; ++i) {
+        const uint64_t total = processor_idle_time(i), rest = total - idle[i];
+        idle[i] = total;
+        busy = MAX(busy, rest < span ? span - rest : 0);
+      }
+      quiet[d] = busy * 100 < span * 15 ? quiet[d] + 1 : 0;
+      const unsigned want = busy * 100 > span * 30 ? 1 : quiet[d] >= 20 ? 0 : fast[d];
+      if (want == fast[d]) continue;
+      fast[d] = want;
+      for (unsigned i = 0; i < 4; ++i) epss[d].w(0x320 + 4 * i, kPoint[d][want]);   // each core votes, the highest vote wins
+    }
+  }
+}
 
 // Threshold as in the Linux device tree: 110 C for three seconds in a row powers off.
 static void thermalGuard(void *, wait_result_t)
@@ -484,6 +533,7 @@ extern "C" void native_source_storage_start(void)
   PE_halt_restart = haltRestart;
   thread_t guard = nullptr;
   if (kernel_thread_start(thermalGuard, nullptr, &guard) == KERN_SUCCESS) thread_deallocate(guard);
+  if (kernel_thread_start(cpuGovernor, nullptr, &guard) == KERN_SUCCESS) thread_deallocate(guard);
   if (OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily") != kOSReturnSuccess) panic("DragonNvme: no IOStorageFamily");
   const OSSymbol *name = OSSymbol::withCString("IOBlockStorageDevice");
   storageParent = OSMetaClass::getMetaClassWithName(name);

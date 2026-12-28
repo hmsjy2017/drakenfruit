@@ -16,7 +16,7 @@ CHARTS = {
         ('Random read, 4 KiB, 1 thread', 'IOPS', 8390, 17029), ('Random read, 4 KiB, 8 threads', 'IOPS', 45781, 82770),
         ('Random write, 4 KiB, 1 thread', 'IOPS', 4227, 59407), ('Random write, 4 KiB, 8 threads', 'IOPS', 20776, 228482)]),
     'power': ('Power from the wall, shorter is better', [
-        ('Idle desktop, upper reading', 'W', 16, 9), ('Full CPU and GPU load, upper reading', 'W', 52, 45)]),
+        ('Idle desktop, upper reading', 'W', 12, 9), ('Full CPU and GPU load, upper reading', 'W', 44, 45)]),
 }
 LEFT, WIDTH, BAR, ROW, TOTAL = 270, 400, 11, 44, 800
 

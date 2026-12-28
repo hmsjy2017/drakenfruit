@@ -1,9 +1,8 @@
 # Roadmap
 
-- Idle power: 13-16 W against 8-9 W in Linux. Turning the GPU off between frames has not been tried yet.
-- Sleep: every driver has to learn to suspend and resume.
-- Graphics: speed, responsiveness and completeness. Known gaps: the satellite view in Maps and, except for triangles, drawing queued by
-  the GPU itself.
+- Idle power: 12 W against 8-9 W in Linux, the reason is not known.
+- Deeper sleep: it takes 10 W now, because the GPU, the display and most clocks stay on. Waking up by the network.
+- Graphics: speed (GravityMark gives 73 % of Linux) and [what is missing](hardware.md#metal) in Metal.
 - Fairer and fuller benchmarks, above all against Linux on the same board.
 - Apple Account for the whole system, not only in the App Store.
 - Location and the automatic time zone.

@@ -1,6 +1,7 @@
 Copy frames around the vertical blanking of the panel (dragon_vblank reads the display controller's scan line), so no frame is seen torn, and
 report them as shown on that same refresh grid, a little ahead of the blanking: the compositor counts the next refresh from the time the
 previous frame was shown. That was the end of the copy, and every period came out longer by the time from the refresh to the copy (52 Hz).
+A frame that waits for the blanking keeps the GPU fence it has already waited for (fenceFor): a new one would be of later work.
 
 --- a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
 +++ b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
@@ -8,15 +9,20 @@ previous frame was shown. That was the end of the copy, and every period came ou
  extern "C" uint64_t sheng_dpu_vblank_last_abs(void) __attribute__((weak_import));
 +// When the last frame could be shown and the next can; 1 in time to copy one, 0 too early, negative without a scan line.
 +extern "C" int dragon_vblank(uint64_t *last,uint64_t *next);
-@@ -3090,2 +3092,5 @@
+@@ -3089,6 +3098,9 @@
+             if(!gpuWrote(request,&key,&pendingE1)) {transferred=true;return;}
          }
          if(snapshotPin.deferFallbackKickIfActive())return;
 +        if(uint64_t last,next;fenceTimer && !dragon_vblank(&last,&next)) {
-+            fenceFor=nullptr;transferred=true;fenceTimer->wakeAtTime(next);return;
++            fenceFor=request;transferred=true;fenceTimer->wakeAtTime(next);return;
 +        }
-@@ -3231,1 +3239,5 @@
+         if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
+         directToBoot();
+         noteScanTaken(request,&scanBlank);
+@@ -3231,2 +3245,6 @@
          const uint64_t nowAbs=mach_absolute_time();
 +        if(uint64_t last,next;confirmedTime && dragon_vblank(&last,&next)>=0) {
-+            nanoseconds_to_absolutetime(5000000ull,&next);
++            nanoseconds_to_absolutetime(3000000ull,&next);
 +            confirmedTime=last-next;
 +        }
+         pendingSwapAbsTime=confirmedTime?confirmedTime:nowAbs;

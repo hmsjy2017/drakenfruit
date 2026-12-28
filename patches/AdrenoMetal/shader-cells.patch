@@ -1,9 +1,810 @@
 diff --git a/bridge/patches/0097-dragon.patch b/bridge/patches/0097-dragon.patch
 new file mode 100644
-index 0000000..3435ef7
+index 0000000..fc871dc
 --- /dev/null
 +++ b/bridge/patches/0097-dragon.patch
-@@ -0,0 +1,340 @@
+@@ -0,0 +1,1157 @@
++diff --git a/crates/metal2vulkan-air/src/abi/structs.rs b/crates/metal2vulkan-air/src/abi/structs.rs
++index 5a30440..c9436dd 100644
++--- a/crates/metal2vulkan-air/src/abi/structs.rs
+++++ b/crates/metal2vulkan-air/src/abi/structs.rs
++@@ -126,6 +126,19 @@ impl Structs {
++                 if let Some(&r) = cx.structs.memo.get(child) {
++                     top.height = top.height.max(cx.structs.height(r));
++                     top.done += 1;
+++                } else if cx.structs.active.contains(child) {
+++                    // A structure that points to itself (a list node): inside itself it has no
+++                    // known members. Its own entry replaces this one once it is decoded.
+++                    let r = StructRef(cx.structs.list.len() as u32);
+++                    let child = *child;
+++                    cx.meter.reserve(&mut cx.structs.list, 1)?;
+++                    cx.meter.reserve(&mut cx.structs.heights, 1)?;
+++                    cx.meter.reserve(&mut cx.structs.indirect, 1)?;
+++                    cx.structs.list.push(StructInfo { members: Vec::new() });
+++                    cx.structs.heights.push(0);
+++                    cx.structs.indirect.push(true);
+++                    cx.meter.charge(MEMO_ENTRY)?;
+++                    cx.structs.memo.insert(child, r);
++                 } else {
++                     let (child, child_site) = (*child, child_site.clone());
++                     open(cx, &mut stack, child, &child_site)?;
++diff --git a/crates/metal2vulkan-air/src/intrinsics/stage.rs b/crates/metal2vulkan-air/src/intrinsics/stage.rs
++index 8589bd8..e82e7fd 100644
++--- a/crates/metal2vulkan-air/src/intrinsics/stage.rs
+++++ b/crates/metal2vulkan-air/src/intrinsics/stage.rs
++@@ -161,6 +161,9 @@ pub enum Fragment {
++     },
++     /// `air.get_num_samples.i32`: `i32 (i32)`, the rasterization sample count.
++     NumSamples,
+++    /// `air.get_sample_position.v2f32`: `<2 x float> (i32, i32)`, where in its pixel a sample is; the
+++    /// header passes 0 after the sample.
+++    SamplePosition,
++     /// `air.quad_is_helper_thread` and `air.simd_is_helper_thread`: `i1 ()`, whether the calling
++     /// thread is a helper. Apple's compiler takes both in every stage, and Metal answers them alike
++     /// for every thread (measured): a fragment function's helper, one rasterization runs only to
++@@ -189,6 +192,7 @@ impl Fragment {
++                 integer: true,
++             },
++             "get_num_samples.i32" => Fragment::NumSamples,
+++            "get_sample_position.v2f32" => Fragment::SamplePosition,
++             "quad_is_helper_thread" | "simd_is_helper_thread" => Fragment::IsHelperThread,
++             _ => return None,
++         })
++@@ -206,6 +210,9 @@ impl Fragment {
++                 )
++             }
++             Fragment::NumSamples => Signature::new(num(Elem::I32, 1), &[num(Elem::I32, 1)]),
+++            Fragment::SamplePosition => {
+++                Signature::new(num(Elem::F32, 2), &[num(Elem::I32, 1), num(Elem::I32, 1)])
+++            }
++             Fragment::IsHelperThread => Signature::new(num(Elem::I1, 1), &[]),
++         }
++     }
++diff --git a/crates/metal2vulkan-runtime/src/render_encoder.rs b/crates/metal2vulkan-runtime/src/render_encoder.rs
++index b9dc55a..c57912e 100644
++--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
+++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
++@@ -3696,11 +3696,9 @@ impl RenderCommandEncoder {
++             && (commands
++                 || (self.pipeline.as_ref())
++                     .is_some_and(|state| state.inner.compiled.draws.reads_unbound));
++-        let desired_feedback = if obs_reads_loop
++-            || !self.moved.is_empty()
++-            || commands
++-            || reads_unbound
++-            || unslotted
+++        // Reaching memory through an address is no sign of it: the feedback loop costs the tiles and
+++        // the parallel draws, so it is on only where an attachment is declared or known to be read.
+++        let desired_feedback = if obs_reads_loop || !self.moved.is_empty() || unslotted
++         {
++             vk::ImageAspectFlags::COLOR
++         } else {
++@@ -4277,6 +4275,11 @@ impl RenderCommandEncoder {
++             if !reaches && !moved {
++                 continue;
++             }
+++            // Depth attached only to test against and sampled in the same pass: Turnip samples the
+++            // image in memory in any layout, and what the pass itself wrote Metal does not promise.
+++            if !a.aspects.contains(vk::ImageAspectFlags::COLOR) && !access.writes() {
+++                continue;
+++            }
++             let readable = core.attachment_reads
++                 && texture.attachment_reads()
++                 && !access.writes()
++diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
++index d1a7177..a1967f0 100644
++--- a/crates/metal2vulkan-runtime/src/texture.rs
+++++ b/crates/metal2vulkan-runtime/src/texture.rs
++@@ -3485,9 +3485,19 @@ fn form(core: &Core, d: &TextureDescriptor, usage: TextureUsage) -> Result<Plan,
++     // A colour render target has a sampled view where shaders read it or a draw may read it as an
++     // attachment of its own pass; `plan` gives an image the sampled usage for the second.
++     let color_target = image_usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT);
+++    // Metal reads depth and stencil as (d, d, d, 1), Vulkan as (d, 0, 0, 1).
+++    let channels = match view_aspect == vk::ImageAspectFlags::COLOR {
+++        true => mapping.components.into(),
+++        false => vk::ComponentMapping {
+++            r: vk::ComponentSwizzle::R,
+++            g: vk::ComponentSwizzle::R,
+++            b: vk::ComponentSwizzle::R,
+++            a: vk::ComponentSwizzle::ONE,
+++        },
+++    };
++     let sampled = match read || color_target {
++         true => Some((
++-            components(mapping.components.into(), d.swizzle).ok_or_else(gap)?,
+++            components(channels, d.swizzle).ok_or_else(gap)?,
++             view_aspect,
++         )),
++         false => None,
++diff --git a/crates/metal2vulkan/src/lower/access/icb.rs b/crates/metal2vulkan/src/lower/access/icb.rs
++index ce66ac2..4b4c5fc 100644
++--- a/crates/metal2vulkan/src/lower/access/icb.rs
+++++ b/crates/metal2vulkan/src/lower/access/icb.rs
++@@ -4,36 +4,29 @@
++ //! which an argument buffer's `command_buffer` member holds (its handle load is `object`'s
++ //! word, a `u64`).
++ //!
+++//! On Turnip nothing executes records (`VK_EXT_device_generated_commands` is missing), so they are
+++//! not a driver's tokens: a record is the command itself, field by field ([`Record`]), which the
+++//! Metal frontend reads back once the kernel has run and encodes as the calls it stands for. So any
+++//! draw, dispatch, pipeline and state goes, not only what a token can say. The frontend holds the
+++//! same offsets (`NBIndirectRecord`).
+++//!
++ //! Each operation reads the header's capacity, slot counts and stride, and writes only where the
++ //! command's index is below the capacity and, for a buffer setter, the slot below its stage's
++-//! count; any other write, which Metal leaves undefined, writes nothing. Every write is a plain
++-//! `PhysicalStorageBuffer` store at `address + HEADER_BYTES + index * stride + field`:
++-//!
++-//! - `set_vertex_buffer` and `set_fragment_buffer` write the buffer's Metal address less 2^31 (the
++-//!   word an execution pushes as the slot's `SlotGuestBase`) at the slot's word. The attribute
++-//!   stride form is lowered only for the constant all ones, the pipeline's own stride, as MSL's
++-//!   plain setter spells it.
++-//! - `draw_indexed_primitives` of the constant triangle type writes the index token's data (the
++-//!   indices' address, `count` indices' bytes and the index type of the overload) and
++-//!   `VkDrawIndexedIndirectCommand` (`count`, the instances, first index 0, the base vertex and the
++-//!   base instance). Another primitive type is refused: an execution draws one topology.
++-//! - `reset` writes the index token at the header's reset index address with no bytes and a draw
++-//!   of nothing; the command's slot words stay.
+++//! count; any other write, which Metal leaves undefined, writes nothing.
++ //!
++-//! Every other indirect-command operation (compute commands, plain, patch and mesh draws,
++-//! pipeline and render state setters, barriers, copies) is
+++//! Mesh draws, copies, stage-in regions and imageblock sizes are
++ //! `Unsupported{GpuEncodedIndirectCommands, NotImplemented}`. A vertex or fragment function on a
++ //! device without its stage's store feature, and a device without device addresses, refuse every
++ //! operation, naming what they lack.
++ 
++ use std::borrow::Cow;
++ 
++-use crate::air::intrinsics::{AirIntrinsic, CommandStage, IndirectCommand};
+++use crate::air::intrinsics::{AirIntrinsic, CommandStage, IndirectCommand, RenderState};
++ use crate::air::ir::{Callee, Inst, InstKind, Value, ValueId};
++ use crate::budget::Meter;
++ use crate::device::profile::BufferAccess;
++ use crate::error::{
++-    Capability, DiagName, Error, Feature, InternalError, InternalKind, Unsupported,
+++    Capability, Error, Feature, InternalError, InternalKind, Unsupported,
++ };
++ use crate::lower::arith::LoweredConst;
++ use crate::lower::emit::EmitCx;
++@@ -48,7 +41,38 @@ use crate::spirv::error::BResult;
++ use crate::spirv::ids::Value as SValue;
++ use crate::spirv::ir::{BinOp, ConvOp, MemAccess, Type as SType};
++ 
++-use super::{buffer_roots, dynamic, operand, pointer, refuse, Target, SLOT_ADDRESS_BIAS};
+++use super::{buffer_roots, dynamic, operand, pointer, refuse, Target};
+++
+++/// The offsets of a record's fields, and the values of its operation.
+++struct Record;
+++
+++impl Record {
+++    /// What the command does: untouched (0), nothing (a reset), a draw or a dispatch.
+++    const OP: u32 = 0;
+++    const OP_RESET: u32 = 1;
+++    const OP_DRAW: u32 = 2;
+++    const OP_DRAW_INDEXED: u32 = 3;
+++    const OP_PATCHES: u32 = 4;
+++    const OP_INDEXED_PATCHES: u32 = 5;
+++    const OP_THREADGROUPS: u32 = 6;
+++    const OP_THREADS: u32 = 7;
+++    /// Which states the command sets, a word each: the barrier, then [`Self::STATE`]'s.
+++    const BARRIER: u32 = 4;
+++    /// The pipeline's word, then three buffers' addresses.
+++    const PIPELINE: u32 = 8;
+++    const POINTERS: u32 = 16;
+++    /// The operation's operands, in AIR's order.
+++    const ARGS: u32 = 40;
+++    /// The states' values plus one: cull mode, winding, fill mode, clip mode; then whether there
+++    /// is a depth bias, and its three floats.
+++    const STATE: u32 = 84;
+++    const DEPTH_BIAS: u32 = 100;
+++    /// The depth stencil state's word, then the lengths of eight threadgroup memories.
+++    const DEPTH_STENCIL: u32 = 120;
+++    const MEMORY: u32 = 128;
+++    /// The slots' addresses.
+++    const SLOTS: u32 = 160;
+++}
++ 
++ /// One operation's writes into its command.
++ #[derive(Clone, Debug, PartialEq, Eq)]
++@@ -57,29 +81,37 @@ pub struct Command {
++     pub records: ValueId,
++     /// The command's index (`i32`, read as unsigned).
++     pub index: ValueId,
++-    pub write: Write,
+++    /// The fields the operation writes, by their offsets in the record.
+++    pub fields: Vec<(u32, Field)>,
+++    /// The table entry it writes.
+++    pub entry: Option<Entry>,
+++}
+++
+++/// A field's value.
+++#[derive(Clone, Debug, PartialEq, Eq)]
+++pub enum Field {
+++    Const(u32),
+++    /// An `i32`, or `plus` more (a state is kept as its value plus one: 0 is one not set).
+++    Int { value: ValueId, plus: u32 },
+++    Float(ValueId),
+++    /// A component of an integer vector.
+++    Component(ValueId, u32),
+++    /// An object's word, a `u64`.
+++    Object(ValueId),
+++    Address(Address),
++ }
++ 
++-/// What an operation writes.
+++/// An entry of one of the record's tables.
++ #[derive(Clone, Debug, PartialEq, Eq)]
++-pub enum Write {
++-    /// A buffer's address at `slot` (`i32`) of the vertex slots, or of the fragment slots.
+++pub enum Entry {
+++    /// A buffer's address at `slot` (`i32`) of the vertex (or kernel) slots, or of the fragment's.
++     Buffer {
++         fragment: bool,
++         address: Address,
++         slot: ValueId,
++     },
++-    /// An indexed draw of triangles: `count` indices of 16 or 32 bits (`wide`) at `indices`.
++-    Draw {
++-        count: ValueId,
++-        indices: Address,
++-        wide: bool,
++-        instances: ValueId,
++-        base_vertex: ValueId,
++-        base_instance: ValueId,
++-    },
++-    /// A reset.
++-    Reset,
+++    /// The length of threadgroup memory `slot`.
+++    Memory { length: ValueId, slot: ValueId },
++ }
++ 
++ /// A buffer pointer's Metal address.
++@@ -95,19 +127,12 @@ pub enum Address {
++ }
++ 
++ /// SPIR-V words of an operation: the header's loads, the checks, its stores and the construct.
++-const WORDS: u32 = 400;
+++const WORDS: u32 = 600;
++ 
++ impl Command {
++     /// The census name (`access.commands.<op>`).
++     pub fn name(&self) -> Cow<'static, str> {
++-        match self.write {
++-            Write::Buffer {
++-                fragment: false, ..
++-            } => "access.commands.vertex_buffer".into(),
++-            Write::Buffer { fragment: true, .. } => "access.commands.fragment_buffer".into(),
++-            Write::Draw { .. } => "access.commands.draw_indexed".into(),
++-            Write::Reset => "access.commands.reset".into(),
++-        }
+++        "access.commands".into()
++     }
++ 
++     /// An upper estimate of the SPIR-V words one use emits.
++@@ -213,52 +238,112 @@ pub fn select(cx: &mut SelectCx<'_>, inst: &Inst, m: &mut Meter) -> Result<Optio
++     }
++     let unbuilt =
++         || -> Error { Unsupported::not_implemented(Feature::GpuEncodedIndirectCommands).into() };
++-    let write = match op {
+++    needs(cx)?;
+++    let mut fields: Vec<(u32, Field)> = Vec::new();
+++    let mut entry = None;
+++    // A run of `i32` operands from argument `from`, at the record's operand `to`.
+++    let ints = |cx: &SelectCx<'_>, fields: &mut Vec<(u32, Field)>, list: &[(usize, u32)]| {
+++        for &(i, to) in list {
+++            let value = value(cx, arg(i)?)?;
+++            fields.push((Record::ARGS + 4 * to, Field::Int { value, plus: 0 }));
+++        }
+++        Ok::<(), Error>(())
+++    };
+++    match op {
++         IndirectCommand::SetBuffer { stage, strided, .. }
++-            if matches!(stage, CommandStage::Vertex | CommandStage::Fragment) =>
+++            if matches!(
+++                stage,
+++                CommandStage::Vertex | CommandStage::Fragment | CommandStage::Kernel
+++            ) =>
++         {
++             // The attribute stride form, lowered for the pipeline's own stride alone.
++             if strided && constant_bits(cx, arg(3)?) != Some(u64::MAX) {
++                 return Err(unbuilt());
++             }
++-            needs(cx)?;
++-            Write::Buffer {
+++            entry = Some(Entry::Buffer {
++                 fragment: stage == CommandStage::Fragment,
++                 address: address(cx, arg(2)?, m)?,
++                 slot: value(cx, arg(if strided { 4 } else { 3 })?)?,
++-            }
+++            });
+++        }
+++        IndirectCommand::SetThreadgroupMemoryLength => {
+++            entry = Some(Entry::Memory {
+++                length: value(cx, arg(2)?)?,
+++                slot: value(cx, arg(3)?)?,
+++            });
+++        }
+++        IndirectCommand::DrawPrimitives => {
+++            fields.push((Record::OP, Field::Const(Record::OP_DRAW)));
+++            ints(cx, &mut fields, &[(2, 0), (3, 1), (4, 2), (5, 3), (6, 4)])?;
++         }
++         IndirectCommand::DrawIndexedPrimitives { wide, .. } => {
++-            // `MTLPrimitiveTypeTriangle`: an execution draws a triangle list.
++-            if constant_bits(cx, arg(2)?) != Some(3) {
++-                return Err(
++-                    Unsupported::not_implemented(Feature::GpuEncodedIndirectCommands)
++-                        .naming(DiagName::new(
++-                            "a draw of another primitive type than triangles",
++-                        ))
++-                        .into(),
++-                );
+++            fields.push((Record::OP, Field::Const(Record::OP_DRAW_INDEXED)));
+++            ints(cx, &mut fields, &[(2, 0), (3, 1), (5, 2), (6, 3), (7, 4)])?;
+++            fields.push((Record::ARGS + 20, Field::Const(u32::from(wide))));
+++            fields.push((Record::POINTERS, Field::Address(address(cx, arg(4)?, m)?)));
+++        }
+++        IndirectCommand::DrawPatches { .. } => {
+++            fields.push((Record::OP, Field::Const(Record::OP_PATCHES)));
+++            ints(cx, &mut fields, &[(2, 0), (3, 1), (4, 2), (6, 3), (7, 4), (9, 5)])?;
+++            fields.push((Record::POINTERS, Field::Address(address(cx, arg(5)?, m)?)));
+++            fields.push((Record::POINTERS + 16, Field::Address(address(cx, arg(8)?, m)?)));
+++        }
+++        IndirectCommand::DrawIndexedPatches { .. } => {
+++            fields.push((Record::OP, Field::Const(Record::OP_INDEXED_PATCHES)));
+++            ints(cx, &mut fields, &[(2, 0), (3, 1), (4, 2), (7, 3), (8, 4), (10, 5)])?;
+++            fields.push((Record::POINTERS, Field::Address(address(cx, arg(5)?, m)?)));
+++            fields.push((Record::POINTERS + 8, Field::Address(address(cx, arg(6)?, m)?)));
+++            fields.push((Record::POINTERS + 16, Field::Address(address(cx, arg(9)?, m)?)));
+++        }
+++        IndirectCommand::Dispatch { exact_threads } => {
+++            let op = match exact_threads {
+++                true => Record::OP_THREADS,
+++                false => Record::OP_THREADGROUPS,
+++            };
+++            fields.push((Record::OP, Field::Const(op)));
+++            for (i, at) in [(2, 0), (3, 12)] {
+++                let size = value(cx, arg(i)?)?;
+++                for c in 0..3 {
+++                    fields.push((Record::ARGS + at + 4 * c, Field::Component(size, c)));
+++                }
++             }
++-            needs(cx)?;
++-            Write::Draw {
++-                count: value(cx, arg(3)?)?,
++-                indices: address(cx, arg(4)?, m)?,
++-                wide,
++-                instances: value(cx, arg(5)?)?,
++-                base_vertex: value(cx, arg(6)?)?,
++-                base_instance: value(cx, arg(7)?)?,
+++        }
+++        IndirectCommand::SetComputePipeline | IndirectCommand::SetRenderPipeline => {
+++            fields.push((Record::PIPELINE, Field::Object(value(cx, arg(2)?)?)));
+++        }
+++        IndirectCommand::ComputeBarrier { enabled } | IndirectCommand::RenderBarrier { enabled } => {
+++            fields.push((Record::BARRIER, Field::Const(u32::from(enabled))));
+++        }
+++        IndirectCommand::SetRenderState(RenderState::DepthBias) => {
+++            fields.push((Record::DEPTH_BIAS, Field::Const(1)));
+++            for i in 0..3 {
+++                let x = value(cx, arg(2 + i as usize)?)?;
+++                fields.push((Record::DEPTH_BIAS + 4 + 4 * i, Field::Float(x)));
++             }
++         }
++-        IndirectCommand::ResetRenderCommand => {
++-            needs(cx)?;
++-            Write::Reset
+++        IndirectCommand::SetRenderState(RenderState::DepthStencilState) => {
+++            fields.push((Record::DEPTH_STENCIL, Field::Object(value(cx, arg(2)?)?)));
+++        }
+++        IndirectCommand::SetRenderState(state) => {
+++            let at = match state {
+++                RenderState::CullMode => 0,
+++                RenderState::FrontFacingWinding => 4,
+++                RenderState::TriangleFillMode => 8,
+++                _ => 12,
+++            };
+++            let value = value(cx, arg(2)?)?;
+++            fields.push((Record::STATE + at, Field::Int { value, plus: 1 }));
+++        }
+++        IndirectCommand::ResetRenderCommand | IndirectCommand::ResetComputeCommand => {
+++            fields.push((Record::OP, Field::Const(Record::OP_RESET)));
++         }
++         _ => return Err(unbuilt()),
++-    };
+++    }
++     Ok(Some(Command {
++         records: operand(cx, records)?,
++         index: value(cx, arg(1)?)?,
++-        write,
+++        fields,
+++        entry,
++     }))
++ }
++ 
++@@ -323,100 +408,72 @@ pub fn emit(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>, c: &Command) -> B
++     let first = k64(fb, u64::from(Records::HEADER_BYTES))?;
++     let past = fb.binary(BinOp::IAdd, records, first)?;
++     let command = fb.binary(BinOp::IAdd, past, scaled)?;
++-    let eight = k32(fb, Records::SLOT_BYTES)?;
++-    let slots = fb.binary(BinOp::IAdd, vertex_slots, fragment_slots)?;
++-    let index_at = fb.binary(BinOp::IMul, slots, eight)?;
++-    let index_at = wide(fb, index_at)?;
++-    let token = fb.binary(BinOp::IAdd, command, index_at)?;
++     // Each store: its address (a `u64`), its value, and its bytes (4 or 8).
++     let mut stores: Vec<(SValue, SValue, u8)> = Vec::new();
++-    match &c.write {
++-        Write::Buffer {
++-            fragment,
++-            address,
++-            slot,
++-        } => {
++-            let slot = cx.operand(fb, *slot)?;
++-            let (count, first) = match fragment {
++-                false => (vertex_slots, None),
++-                true => (fragment_slots, Some(vertex_slots)),
++-            };
++-            let bound = fb.binary(BinOp::ULessThan, slot, count)?;
++-            valid = fb.binary(BinOp::LogicalAnd, valid, bound)?;
++-            let at = match first {
++-                None => slot,
++-                Some(v) => fb.binary(BinOp::IAdd, v, slot)?,
++-            };
++-            let at = fb.binary(BinOp::IMul, at, eight)?;
++-            let at = wide(fb, at)?;
++-            let to = fb.binary(BinOp::IAdd, command, at)?;
++-            let address = emit_address(cx, fb, address)?;
++-            let bias = k64(fb, SLOT_ADDRESS_BIAS)?;
++-            let word = fb.binary(BinOp::ISub, address, bias)?;
++-            stores.push((to, word, 8));
++-        }
++-        Write::Draw {
++-            count,
++-            indices,
++-            wide: wide_indices,
++-            instances,
++-            base_vertex,
++-            base_instance,
++-        } => {
++-            let count = cx.operand(fb, *count)?;
++-            let address = emit_address(cx, fb, indices)?;
++-            stores.push((token, address, 8));
++-            let (unit, ty) = match wide_indices {
++-                true => (4, Records::INDEX_UINT32),
++-                false => (2, Records::INDEX_UINT16),
++-            };
++-            let unit = k32(fb, unit)?;
++-            let bytes = fb.binary(BinOp::IMul, count, unit)?;
++-            let ty = k32(fb, ty)?;
++-            let zero = k32(fb, 0)?;
++-            let draw = [
++-                count,
++-                cx.operand(fb, *instances)?,
++-                zero,
++-                cx.operand(fb, *base_vertex)?,
++-                cx.operand(fb, *base_instance)?,
++-            ];
++-            let words = [(8, bytes), (12, ty)]
++-                .into_iter()
++-                .chain((draw.into_iter().enumerate()).map(|(word, x)| (20 + 4 * word as u32, x)));
++-            for (at, x) in words {
++-                let at = k64(fb, u64::from(at))?;
++-                let to = fb.binary(BinOp::IAdd, token, at)?;
++-                stores.push((to, x, 4));
+++    let u32_ = fb.module().ty(SType::Int {
+++        width: 32,
+++        signed: false,
+++    })?;
+++    for (at, field) in &c.fields {
+++        let (x, bytes) = match field {
+++            Field::Const(k) => (k32(fb, *k)?, 4),
+++            Field::Int { value, plus } => {
+++                let x = cx.operand(fb, *value)?;
+++                let x = match plus {
+++                    0 => x,
+++                    n => {
+++                        let n = k32(fb, *n)?;
+++                        fb.binary(BinOp::IAdd, x, n)?
+++                    }
+++                };
+++                (x, 4)
++             }
++-        }
++-        Write::Reset => {
++-            let at = k64(fb, u64::from(Records::RESET_INDEX_AT))?;
++-            let at = fb.binary(BinOp::IAdd, records, at)?;
++-            let u64_ = fb.module().ty(SType::Int {
++-                width: 64,
++-                signed: false,
++-            })?;
++-            let place = fb.device_place_read_only(at, u64_)?;
++-            let reset = fb.load(
++-                place,
++-                MemAccess {
++-                    aligned: Some(8),
++-                    ..MemAccess::default()
++-                },
++-            )?;
++-            stores.push((token, reset, 8));
++-            let ty = k32(fb, Records::INDEX_UINT32)?;
++-            let zero = k32(fb, 0)?;
++-            let words = [(8, zero), (12, ty)]
++-                .into_iter()
++-                .chain((0..5u32).map(|word| (20 + 4 * word, zero)));
++-            for (at, x) in words {
++-                let at = k64(fb, u64::from(at))?;
++-                let to = fb.binary(BinOp::IAdd, token, at)?;
++-                stores.push((to, x, 4));
+++            Field::Float(x) => {
+++                let x = cx.operand(fb, *x)?;
+++                (fb.convert(ConvOp::Bitcast, x, u32_)?, 4)
++             }
++-        }
+++            Field::Component(v, i) => {
+++                let v = cx.operand(fb, *v)?;
+++                (fb.composite_extract(v, &[*i])?, 4)
+++            }
+++            Field::Object(x) => (cx.operand(fb, *x)?, 8),
+++            Field::Address(a) => (emit_address(cx, fb, a)?, 8),
+++        };
+++        let at = k64(fb, u64::from(*at))?;
+++        stores.push((fb.binary(BinOp::IAdd, command, at)?, x, bytes));
+++    }
+++    if let Some(entry) = &c.entry {
+++        let (slot, count, base, x, bytes) = match entry {
+++            Entry::Buffer {
+++                fragment,
+++                address,
+++                slot,
+++            } => {
+++                let mut slot = cx.operand(fb, *slot)?;
+++                let mut count = vertex_slots;
+++                if *fragment {
+++                    // A slot past the fragment's own count wraps to no slot at all.
+++                    let bound = fb.binary(BinOp::ULessThan, slot, fragment_slots)?;
+++                    valid = fb.binary(BinOp::LogicalAnd, valid, bound)?;
+++                    slot = fb.binary(BinOp::IAdd, slot, vertex_slots)?;
+++                    count = fb.binary(BinOp::IAdd, vertex_slots, fragment_slots)?;
+++                }
+++                let x = emit_address(cx, fb, address)?;
+++                (slot, count, Record::SLOTS, x, 8u8)
+++            }
+++            Entry::Memory { length, slot } => {
+++                let (x, slot) = (cx.operand(fb, *length)?, cx.operand(fb, *slot)?);
+++                (slot, k32(fb, 8)?, Record::MEMORY, x, 4)
+++            }
+++        };
+++        let bound = fb.binary(BinOp::ULessThan, slot, count)?;
+++        valid = fb.binary(BinOp::LogicalAnd, valid, bound)?;
+++        let unit = k32(fb, u32::from(bytes))?;
+++        let at = fb.binary(BinOp::IMul, slot, unit)?;
+++        let base = k32(fb, base)?;
+++        let at = fb.binary(BinOp::IAdd, at, base)?;
+++        let at = wide(fb, at)?;
+++        stores.push((fb.binary(BinOp::IAdd, command, at)?, x, bytes));
++     }
++     let write: ArmFn<'_, ()> = Box::new(move |fb, _| {
++         for (to, x, bytes) in stores {
++diff --git a/crates/metal2vulkan/src/lower/fragment/mod.rs b/crates/metal2vulkan/src/lower/fragment/mod.rs
++index 1dce32d..0416e69 100644
++--- a/crates/metal2vulkan/src/lower/fragment/mod.rs
+++++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
++@@ -50,7 +50,7 @@ use std::collections::{BTreeMap, BTreeSet};
++ 
++ use crate::air::abi::{AbiInt, ParamBinding, ParamRole};
++ use crate::air::intrinsics::{AirIntrinsic, Fragment};
++-use crate::air::ir::{Callee, Const, Inst, InstId, InstKind, Value};
+++use crate::air::ir::{Callee, Const, Inst, InstId, InstKind, Value, ValueId};
++ use crate::budget::Meter;
++ use crate::device::subgroup::OpBits;
++ use crate::error::{Attachment, Error, Feature, LowerFamily, Unsupported};
++@@ -60,6 +60,7 @@ use crate::lower::emit::{EmitCx, FamilyDecls};
++ use crate::lower::select::{FamilyPlans, Plan, SelectCx};
++ use crate::lower::stage_io;
++ use crate::lower::strategy::FamilyStrategy;
+++use crate::memory::leaf::k32;
++ use crate::pipeline::artifact::PrecisionNote;
++ use crate::pipeline::facts::RuntimeFact;
++ use crate::pipeline::sym::{SpecKey, Stage};
++@@ -68,7 +69,7 @@ use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
++ use crate::spirv::error::BResult;
++ use crate::spirv::ids::{FuncId, GlobalId, Value as SValue};
++ use crate::spirv::ir::{
++-    BinOp, ConstBits, Constant, ExecMode, IoDir, MemAccess, QuadDirection, StorageClass,
+++    BinOp, ConstBits, Constant, ConvOp, ExecMode, IoDir, MemAccess, QuadDirection, StorageClass,
++     Type as SType, UnOp,
++ };
++ 
++@@ -91,6 +92,9 @@ pub enum FragmentStrategy {
++     Discard,
++     /// `get_num_samples()`: the `SpecKey::SampleCount` constant in the result's form.
++     NumSamples(Form),
+++    /// `get_sample_position()`: from the standard positions of the pipeline's sample count, the
+++    /// only ones there are here.
+++    SamplePosition(ValueId),
++     /// `quad_is_helper_thread()` and `simd_is_helper_thread()`: in a fragment function
++     /// `OpIsHelperInvocationEXT` where a discard demotes, else the `HelperInvocation` input, or a
++     /// predicated discard's `discarded`; `false` in every other stage, as Metal answers there.
++@@ -104,6 +108,7 @@ impl FamilyStrategy for FragmentStrategy {
++         Cow::Borrowed(match self {
++             FragmentStrategy::Discard => "fragment.discard",
++             FragmentStrategy::NumSamples(_) => "fragment.num_samples",
+++            FragmentStrategy::SamplePosition(_) => "fragment.sample_position",
++             FragmentStrategy::IsHelperThread => "fragment.is_helper_thread",
++             FragmentStrategy::Interpolate(_) => "fragment.interpolate",
++         })
++@@ -117,6 +122,7 @@ impl FamilyStrategy for FragmentStrategy {
++         match self {
++             FragmentStrategy::Discard => 24,
++             FragmentStrategy::NumSamples(_) => 16,
+++            FragmentStrategy::SamplePosition(_) => 80,
++             FragmentStrategy::IsHelperThread => 32,
++             // An offset's move and clamp, and their constants, or a sample's mask; the read is
++             // the parameter's use (`stage_io`).
++@@ -661,7 +667,15 @@ pub fn select(cx: &mut SelectCx<'_>, at: InstId, inst: &Inst) -> Result<Fragment
++             Err(cx.invariant("a rasterization-rate map call canon compiles reached lowering"))
++         }
++         Fragment::NumSamples if cx.stage == Stage::Fragment => num_samples(cx, inst, &call.args),
++-        Fragment::NumSamples => Err(not_lowered()),
+++        Fragment::SamplePosition if cx.stage == Stage::Fragment => {
+++            let sample = call.args.first().and_then(|a| match a {
+++                Value::Const(_) if cx.constant(*a).is_none() => None,
+++                a => cx.values.id(*a),
+++            });
+++            cx.facts.insert(RuntimeFact::SampleCount);
+++            Ok(FragmentStrategy::SamplePosition(sample.ok_or_else(not_lowered)?))
+++        }
+++        Fragment::NumSamples | Fragment::SamplePosition => Err(not_lowered()),
++         Fragment::IsHelperThread => {
++             if cx.stage == Stage::Fragment {
++                 cx.families.fragment.helper_queries = true;
++@@ -721,6 +735,40 @@ pub fn emit(
++             cx.define(result, x);
++             Ok(())
++         }
+++        FragmentStrategy::SamplePosition(sample) => {
+++            let Some(result) = cx.plan.values.inst(at) else {
+++                return Err(cx.fail(format!("{at:?} is out of range")));
+++            };
+++            let u32_ = fb.module().ty(SType::Int {
+++                width: 32,
+++                signed: false,
+++            })?;
+++            let f32_ = fb.module().ty(SType::Float { width: 32 })?;
+++            let v2 = fb.module().ty(SType::Vector { elem: f32_, len: 2 })?;
+++            let c = fb.module().spec(SpecKey::SampleCount, u32_, ConstBits(1))?;
+++            let count = fb.module().const_value(c)?;
+++            let sample = cx.operand(fb, *sample)?;
+++            // Sixteenths of a pixel, a digit each: the one sample's, the two's, then the four's.
+++            let (one, four) = (k32(fb, 1)?, k32(fb, 4)?);
+++            let first = fb.binary(BinOp::ISub, count, one)?;
+++            let digit = fb.binary(BinOp::IAdd, first, sample)?;
+++            let shift = fb.binary(BinOp::IMul, digit, four)?;
+++            let mask = k32(fb, 31)?;
+++            let shift = fb.binary(BinOp::BitwiseAnd, shift, mask)?;
+++            let (low, scale) = (k32(fb, 15)?, k32(fb, (1.0f32 / 16.0).to_bits())?);
+++            let scale = fb.convert(ConvOp::Bitcast, scale, f32_)?;
+++            let mut at = Vec::new();
+++            for table in [0x0a2_e64c8, 0x0ea_624c8] {
+++                let table = k32(fb, table)?;
+++                let x = fb.binary(BinOp::ShiftRightLogical, table, shift)?;
+++                let x = fb.binary(BinOp::BitwiseAnd, x, low)?;
+++                let x = fb.convert(ConvOp::ConvertUToF, x, f32_)?;
+++                at.push(fb.binary(BinOp::FMul, x, scale)?);
+++            }
+++            let x = fb.composite_construct(v2, &at)?;
+++            cx.define(result, x);
+++            Ok(())
+++        }
++         FragmentStrategy::NumSamples(form) => {
++             let Some(result) = cx.plan.values.inst(at) else {
++                 return Err(cx.fail(format!("{at:?} is out of range")));
++diff --git a/crates/metal2vulkan/src/memory/handles.rs b/crates/metal2vulkan/src/memory/handles.rs
++index a9c2349..69de183 100644
++--- a/crates/metal2vulkan/src/memory/handles.rs
+++++ b/crates/metal2vulkan/src/memory/handles.rs
++@@ -625,7 +625,11 @@ pub fn member_access(
++     ptr: Value,
++     align: u64,
++ ) -> Result<ImageAccess, Error> {
++-    match loaded_member(e, mp, body, ptr, align)?.access {
+++    let member = match loaded_member(e, mp, body, ptr, align) {
+++        Err(x) if is_unknown_member(&x) => return Ok(ImageAccess::Sampled),
+++        x => x?,
+++    };
+++    match member.access {
++         MemberHandle::Texture(access) => Ok(access),
++         MemberHandle::Sampler => Err(not_implemented(Feature::ArgumentBufferTextures)),
++     }
++@@ -693,6 +697,34 @@ fn unknown_member() -> Error {
++     not_implemented(Feature::ArgumentBufferTextures)
++ }
++ 
+++/// Whether `error` says only that the member is not known: a handle from anywhere in memory (a
+++/// linked list, an array the shader walks by itself), a handle all the same.
+++fn is_unknown_member(error: &Error) -> bool {
+++    matches!(error, Error::Unsupported(u) if u.feature == Feature::ArgumentBufferTextures)
+++}
+++
+++/// Whether instruction `inst` writes a texture through the handle it takes first.
+++fn writes_texture(inst: &crate::air::ir::Inst) -> Option<InstId> {
+++    use crate::air::intrinsics::{AirIntrinsic, TexOp};
+++    let InstKind::Call(call) = &inst.kind else {
+++        return None;
+++    };
+++    let crate::air::ir::Callee::Air {
+++        op: AirIntrinsic::Texture(t),
+++        ..
+++    } = &call.callee
+++    else {
+++        return None;
+++    };
+++    if !matches!(t.op, TexOp::Write | TexOp::Atomic(_) | TexOp::Fence) {
+++        return None;
+++    }
+++    match call.args.first() {
+++        Some(Value::Inst(i)) => Some(*i),
+++        _ => None,
+++    }
+++}
+++
++ /// The argument-buffer member a load through buffer pointer `ptr` with alignment `align` reads:
++ /// the outermost argument buffer's parameter, the member's place (`(layout, index)` in
++ /// `Entry::structs`), the last member of a run (`member_run`), and the member itself.
++@@ -970,7 +1002,11 @@ pub fn sampler_member(
++     ptr: Value,
++     align: u64,
++ ) -> Result<(), Error> {
++-    match loaded_member(e, mp, body, ptr, align)?.access {
+++    let member = match loaded_member(e, mp, body, ptr, align) {
+++        Err(x) if is_unknown_member(&x) => return Ok(()),
+++        x => x?,
+++    };
+++    match member.access {
++         MemberHandle::Sampler => Ok(()),
++         MemberHandle::Texture(_) => Err(not_implemented(Feature::ArgumentBufferTextures)),
++     }
++@@ -1146,7 +1182,17 @@ impl Working {
++             // A load of a member, or the integer round trip of one.
++             match (member_load(e, mp, body, inst), &inst.kind) {
++                 (Some((ptr, align)), _) => {
++-                    let member = loaded_member(e, mp, body, ptr, align)?;
+++                    let member = match loaded_member(e, mp, body, ptr, align) {
+++                        // Its access is what the function does with it, below.
+++                        Err(x) if is_unknown_member(&x) => {
+++                            at = (self.index)
+++                                .range((std::ops::Bound::Excluded(id), std::ops::Bound::Unbounded))
+++                                .next()
+++                                .map(|(k, _)| *k);
+++                            continue;
+++                        }
+++                        x => x?,
+++                    };
++                     let MemberHandle::Texture(access) = member.access else {
++                         return Err(not_implemented(Feature::ArgumentBufferTextures));
++                     };
++@@ -1240,11 +1286,18 @@ impl Working {
++                 .next()
++                 .map(|(k, v)| (*k, *v));
++         }
++-        // A group with no load merges only null handles, which the domain calls static.
+++        // A group of no known member: a storage image where the function writes it, else sampled.
+++        for (_, inst) in body.insts.iter() {
+++            m.tick(1)?;
+++            let written = writes_texture(inst).and_then(|i| group.get(&i));
+++            if let Some(a) = written.and_then(|g| access.get_mut(*g as usize)) {
+++                a.get_or_insert(ImageAccess::Storage);
+++            }
+++        }
++         let access = access
++             .into_iter()
++-            .map(|a| a.ok_or_else(|| invariant("a heap handle group without a load")))
++-            .collect::<Result<Vec<_>, _>>()?;
+++            .map(|a| a.unwrap_or(ImageAccess::Sampled))
+++            .collect::<Vec<_>>();
++         Ok(HeapGroups { group, access })
++     }
++ 
 +diff --git a/crates/metal2vulkan/src/memory/provenance.rs b/crates/metal2vulkan/src/memory/provenance.rs
 +index 7c95219..6db0960 100644
 +--- a/crates/metal2vulkan/src/memory/provenance.rs
@@ -344,3 +1145,19 @@ index 0000000..3435ef7
 +                     if u.wild.replace(ty).is_some_and(|t| t != ty) {
 +                         u.open = true;
 +                     }
++diff --git a/crates/metal2vulkan/src/pipeline/compile/partition.rs b/crates/metal2vulkan/src/pipeline/compile/partition.rs
++index a49e594..1746ed2 100644
++--- a/crates/metal2vulkan/src/pipeline/compile/partition.rs
+++++ b/crates/metal2vulkan/src/pipeline/compile/partition.rs
++@@ -184,7 +184,10 @@ fn observes(callee: &Callee) -> Partition {
++         | AirIntrinsic::AsyncCopy(_)
++         | AirIntrinsic::Derivative(_)
++         | AirIntrinsic::Fragment(
++-            Fragment::Discard | Fragment::MapCoordinates { .. } | Fragment::NumSamples,
+++            Fragment::Discard
+++            | Fragment::MapCoordinates { .. }
+++            | Fragment::NumSamples
+++            | Fragment::SamplePosition,
++         )
++         | AirIntrinsic::Tensor(_)
++         | AirIntrinsic::AccelerationStructure(_)

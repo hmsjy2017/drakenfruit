@@ -9,6 +9,7 @@
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOTimerEventSource.h>
 #include <IOKit/IOWorkLoop.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <kern/thread.h>
 #include <libkern/OSKextLib.h>
 #include <pexpert/pexpert.h>
@@ -43,6 +44,7 @@ void rmw(volatile uint32_t *reg, uint32_t clear, uint32_t set) { *reg = (*reg & 
 
 uint64_t *gTable;
 uint64_t gTablePhysical;
+bool gUserWake;
 
 // Every context has its own ASID (the bank number): it is all that tells TLB entries apart.
 struct Context { uint64_t table; volatile uint32_t *cb; uint32_t asid; } gContexts[8];
@@ -166,6 +168,8 @@ class DragonXhci : public AppleUSBXHCI {
   void poll() {
     if (isInactive() || !timer) return;
     if (getPowerState() == 3) {
+      // The key that woke the system is lost with the restart of the controller. Without it macOS would wake only for ten seconds, dark.
+      if (gUserWake) { gUserWake = false; getPMRootDomain()->requestUserActive(this, "USB wake"); }
       const uint32_t before = ring1[6];
       // Ring 2 is read by the interrupt filter, the handler only distributes completions.
       if (ring1[0x20 / 4 + 2] & 0xffff) { AppleUSBXHCI::isochronousFilterInterrupt(static_cast<IOFilterInterruptEventSource *>(isoSource)); AppleUSBXHCI::isochronousInterrupt(isoSource, 0); }
@@ -203,9 +207,20 @@ public:
   }
   // An idle controller is not turned off: nothing can wake it up.
   uint32_t XHCI_DESIRED_POWER() override { return 3; }
-  uint32_t XHCI_READ32(void *base, uint32_t offset) override { return *at(base, offset); }
   uint64_t XHCI_READ64(void *base, uint32_t offset) override { const uint64_t low = *at(base, offset); return low | uint64_t(*at(base, offset + 4)) << 32; }
-  void XHCI_WRITE32(void *base, uint32_t offset, uint32_t value) override { *at(base, offset) = value; barrier(); }
+  // After system sleep the stock driver does not start the transfers that were open before it, a keyboard would stay silent. The controller
+  // therefore reports that it could not restore its state (USBSTS.SRE): the driver then starts it anew and finds all devices again.
+  bool lost = false;
+  uint32_t command(void *base, uint32_t offset) { return uint32_t((reinterpret_cast<uint64_t>(base) + offset) & 0x3fff) - (regs[0] & 0xff); }
+  uint32_t XHCI_READ32(void *base, uint32_t offset) override {
+    const uint32_t value = *at(base, offset);
+    return lost && command(base, offset) == 4 ? value | 1u << 10 : value;
+  }
+  void XHCI_WRITE32(void *base, uint32_t offset, uint32_t value) override {
+    if (command(base, offset) == 0) lost = value & 1u << 9;            // CRS
+    *at(base, offset) = value;
+    barrier();
+  }
   // The controller needs the high half first.
   void XHCI_WRITE64(void *base, uint32_t offset, uint64_t value) override {
     *at(base, offset + 4) = uint32_t(value >> 32);
@@ -216,13 +231,16 @@ public:
 };
 OSDefineMetaClassAndStructors(DragonXhci, AppleUSBXHCI)
 
+static volatile uint32_t *gPortRegs[3];
+
 static void startPort(const Port &port, uint32_t number, volatile uint32_t *gcc, volatile uint32_t *smmu)
 {
   // Controller registers without power or clock hang the bus.
   const uint32_t gdsc = gcc[port.gdsc / 4], clock = gcc[port.masterClock / 4];
   if (!(gdsc >> 31) || clock >> 31) { IOLog("DragonUsb%u: UEFI did not bring up the controller: GDSC %x clock %x\n", number, gdsc, clock); return; }
-  volatile uint32_t *regs = map(port.base, 0x10000);
+  volatile uint32_t *regs = map(port.base, 0x100000);
   if (!regs) return;
+  gPortRegs[number] = regs;
   const uint32_t cap = regs[0] & 0xff;
   IOLog("DragonUsb%u: cap %x hcs %x GCTL %x id %x/%x U2 %x U3 %x cmd %x sts %x\n", number, regs[0], regs[1], regs[0xc110 / 4], regs[0xc120 / 4],
         regs[0xc1a0 / 4], regs[0xc200 / 4], regs[0xc2c0 / 4], regs[cap / 4], regs[cap / 4 + 1]);
@@ -239,7 +257,8 @@ static void startPort(const Port &port, uint32_t number, volatile uint32_t *gcc,
   IODeviceMemory *range = IODeviceMemory::withRange(port.base, 0x8000);
   OSArray *ranges = range ? OSArray::withObjects((const OSObject **)&range, 1) : nullptr;
   OSData *bus = OSData::withBytes(&number, 4);
-  static IOPMPowerState states[2] = {{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, kIOPMDeviceUsable, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+  // Asleep: the controller keeps its state and the devices their addresses.
+  static IOPMPowerState states[3] = {{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {1, kIOPMSleepCapability, kIOPMSleep, kIOPMSleep, 0, 0, 0, 0, 0, 0, 0, 0}, {1, kIOPMDeviceUsable, kIOPMPowerOn, kIOPMPowerOn, 0, 0, 0, 0, 0, 0, 0, 0}};
   if (!nub || !nub->init() || !ranges || !bus) return;
   nub->intid = port.intid;
   nub->setDeviceMemory(ranges);
@@ -251,15 +270,96 @@ static void startPort(const Port &port, uint32_t number, volatile uint32_t *gcc,
   nub->setProperty("kUSBWakeExtraCurrentLimit", 1000ull, 32);
   if (!nub->attach(IOService::getPlatform())) return;
   nub->PMinit();
-  IOService::getPlatform()->joinPMtree(nub);
-  nub->registerPowerDriver(nub, states, 2);
+  IOService::getPMRootDomain()->addPowerChild(nub);                    // the platform stays on in system sleep, the ports must not
+  nub->registerPowerDriver(nub, states, 3);
   nub->makeUsable();
-  nub->changePowerStateTo(1);
+  nub->changePowerStateTo(2);
   nub->registerService();
   auto *host = OSTypeAlloc(DragonXhci);
   const bool started = host && host->init() && host->attach(nub) && host->start(nub);
   if (started) host->changePowerStateTo(3);
   else IOLog("DragonUsb%u: controller not started\n", number);
+}
+
+// Sleep: the ports are suspended (U3) while clocks and power stay on. A device that signals resume makes the HS PHY leave L2, and the
+// controller's power event interrupt ends the sleep.
+struct WakePort { uint8_t controller; uint32_t intid, status, phy; };   // status: PWR_EVNT_IRQ_STAT of the port, the mask follows it
+static const WakePort kWake[] = {{0, 130 + 32, 0xf8858, 0xc200}, {0, 135 + 32, 0xf89dc, 0xc204}, {0, 857 + 32, 0xf8a28, 0xc208},
+  {0, 856 + 32, 0xf8a38, 0xc20c}, {1, 804 + 32, 0xf8858, 0xc200}, {2, 811 + 32, 0xf8858, 0xc200}};
+static uint32_t gWakeSpis[7];
+extern "C" int armcpu_sleep_register(const void *board);
+
+// The power button is bit 7 of the PON block (slave 0, block 0x13) in the PMIC. The SPMI arbiter raises its interrupt through pin 1 of the PDC.
+static const uint32_t kButtonSpi = 481 + 32;
+static volatile uint32_t *gButton;                                     // the arbiter channel of the PON block
+static void ponWrite(uint32_t offset, uint32_t bits)
+{
+  gButton[4] = bits;                                                   // WDATA0, then CMD: extended write long, one byte
+  barrier();
+  gButton[0] = offset << 4;
+  for (unsigned i = 0; i < 1000 && !(gButton[2] & 1); ++i) IODelay(1);
+}
+static void buttonInit()
+{
+  volatile uint32_t *core = map(0xc440000, 0x2000), *owner = map(0xc40a000, 0x1000), *pdc = map(0xb220000, 0x1000);
+  if (!core || !owner || !pdc || core[0] >> 28 != 5) return;
+  for (uint32_t i = 0; i < 512 && !gButton; ++i)
+    if ((core[0x900 / 4 + i] >> 8 & 0xfff) == 0x013 && core[0x900 / 4 + i] >> 24 & 1 && !(owner[0x700 / 4 + i] & 7)) gButton = map(0xc600000 + 0x10000ull * i, 0x1000);
+  IOLog("DragonUsb: power button %s\n", gButton ? "wakes the system" : "belongs to the firmware");
+  if (!gButton) return;
+  gButton[0x100 / 4] = 0;
+  const uint32_t setup[][2] = {{0x11, 0x80}, {0x12, 0x80}, {0x13, 0}, {0x14, 0x80}, {0x15, 0x80}};   // edge, on press, not on release, clear, enable
+  for (auto &w : setup) ponWrite(w[0], w[1]);
+  rmw(pdc + 0x10 / 4, 0, 1u << 1);
+}
+static void buttonArm(bool on)
+{
+  if (!gButton) return;
+  gButton[0x100 / 4] = 0;
+  gButton[0x108 / 4] = 0x80;
+  ponWrite(0x14, 0x80);
+  gButton[0x100 / 4] = on;
+  barrier();
+}
+
+static void wakePrepare()
+{
+  buttonArm(true);
+  for (unsigned i = 0; i < 6; ++i) if (volatile uint32_t *r = gPortRegs[kWake[i].controller]) {
+    rmw(r + kWake[i].phy / 4, 0, 1u << 6);                             // SUSPHY: L2 is entered only with it
+    IODelay(100);
+    const uint32_t portsc = r[((r[0] & 0xff) + 0x400 + 16 * (kWake[i].phy - 0xc200) / 4) / 4];
+    r[kWake[i].status / 4] = 0x30;                                     // LPM_IN_L2, LPM_OUT_L2
+    r[kWake[i].status / 4 + 1] = portsc & 1 ? 0x20 : 0;
+    barrier();
+  }
+}
+static int wakeAsk(uint32_t intid)
+{
+  if (intid == kButtonSpi) return gUserWake = true;
+  for (unsigned i = 0; i < 6; ++i) if (kWake[i].intid == intid && gPortRegs[kWake[i].controller][kWake[i].status / 4] & 0x20) return gUserWake = true;
+  return 0;
+}
+static void wakeRestore()
+{
+  buttonArm(false);
+  for (unsigned i = 0; i < 6; ++i) if (volatile uint32_t *r = gPortRegs[kWake[i].controller]) {
+    r[kWake[i].status / 4 + 1] = 0;
+    r[kWake[i].status / 4] = 0x30;
+    rmw(r + kWake[i].phy / 4, 1u << 6, 0);
+  }
+}
+static void wakeSources()
+{
+  static const struct { void (*prepare)(); int (*shouldWake)(uint32_t); void (*restore)(); const uint32_t *spis; uint32_t count; void (*tick)(); uint32_t seconds; }
+    board = {wakePrepare, wakeAsk, wakeRestore, gWakeSpis, 7, nullptr, 0};
+  buttonInit();
+  wakeRestore();                                                       // UEFI leaves the events on: a storm of interrupts while awake
+  for (unsigned i = 0; i < 6; ++i) if (gPortRegs[kWake[i].controller]) {
+    if (armcpu_spi_attach(kWake[i].intid, false, [](void *) {}, nullptr, nullptr, nullptr) == kIOReturnSuccess) gWakeSpis[i] = kWake[i].intid;
+  }
+  if (gButton && armcpu_spi_attach(kButtonSpi, false, [](void *) {}, nullptr, nullptr, nullptr) == kIOReturnSuccess) gWakeSpis[6] = kButtonSpi;
+  armcpu_sleep_register(&board);
 }
 
 static unsigned enabled = 7;   // usb=controller mask
@@ -274,6 +374,7 @@ static void startUsb(void *, wait_result_t)
     dragon_usb_init();
     if (OSMetaClass::postModLoad(handle) != kOSReturnSuccess) IOLog("DragonUsb: postModLoad\n");
     else if (gcc && smmu) for (uint32_t i = 0; i < sizeof(kPorts) / sizeof(kPorts[0]); ++i) if (enabled >> i & 1) startPort(kPorts[i], i, gcc, smmu);
+    wakeSources();
   }
   thread_terminate(current_thread());
 }
