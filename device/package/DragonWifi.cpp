@@ -2,6 +2,8 @@
 // Wi-Fi: MediaTek MT7922 (AMD RZ616) in the M.2 E-key slot, PCIe 4. The driver and mac80211 come from Linux (device/wifi), this file supports them:
 // registers, DMA memory, interrupt, firmware files, work thread.
 #include <IOKit/IOBufferMemoryDescriptor.h>
+#include <IOKit/IODeviceTreeSupport.h>
+#include <IOKit/IORegistryEntry.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
 #include <libkern/OSAtomic.h>
@@ -247,6 +249,7 @@ void work(void *, wait_result_t)
         if (kernel_thread_start([](void *, wait_result_t) {
           uint8_t address[6];
           if (dragon_wifi_address(address)) {
+            if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) { chosen->setProperty("mac-address-wifi0", address, 6); chosen->release(); }
             sheng_wifi_net_start(address);
             uint8_t awdl[6];
             for (unsigned i = 0; i < 60 && !sheng_ethernet_awdl_mac(awdl); ++i) IOSleep(500);   // awdl0 appears on a separate thread

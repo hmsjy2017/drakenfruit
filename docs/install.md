@@ -50,8 +50,13 @@ settings stay.
 
 ## Apple Account
 
-Signing in to the App Store works. Signing in to iCloud in System Settings does not: it ends with "could not communicate with the server"
-after the password and the code were accepted. There macOS has to prove that it runs on a real Mac, and it cannot.
+Signing in works both in the App Store and in System Settings. For System Settings two things are needed:
+
+- The wireless module: macOS sends the address of the Wi-Fi adapter along. Without one it ends with "could not communicate with the server".
+- Probably an account that already has iCloud. A new one got `ICLOUD_UNSUPPORTED_DEVICE` until it was signed in on an iPhone and the old Macs
+  (earlier installations) were removed from its device list. Both were done at once, so which of them helped is not known.
+
+iCloud Drive and Notes sync both ways. iCloud Keychain does not work. iMessage and FaceTime were not tested.
 
 The system calls itself a Mac mini. Its serial number is derived from the number of the board's processor and does not belong to a real
 Mac. The board cannot produce Secure Enclave signatures, and Apple can see that. Signing in may get the account blocked, so do not use your
