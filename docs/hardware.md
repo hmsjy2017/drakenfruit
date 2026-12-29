@@ -164,7 +164,7 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   44 W (CPU 95 C, GPU 60 C). Take a power supply with a reserve; a 90 W one was used here.
 - CPU clusters drop to about 1.5 GHz when idle and return to the maximum within 5 ms (`cpuGovernor()` in `DragonNvme.cpp`).
 - An idle desktop takes about 10 W, Linux 8 W with the same devices. The PCIe link to the Ethernet bridge has to sleep (L1.2, `sleepLink()` in
-  `DragonPcie.h`): that alone is 1 W.
+  `DragonPcie.h`): that alone is 1 W. Not while packets flow (`keepAwake()` in `DragonEthernet.cpp`): it wakes too slowly and packets get lost.
 - The rest, measured by turning the same things off in Linux or macOS one by one: the GPU stays powered (0.7 W), cores wait in WFI and not in
   the PSCI state `0x40000004` (0.4 W; the core timer stops there and our XNU has no code for it), the Wi-Fi link never goes to L1 even when
   allowed, because the module stays awake (0.3 W). Otherwise the clocks that are on are the same as in Linux.

@@ -30,6 +30,8 @@ class Tc956x {
   struct Descriptor { volatile uint32_t w[4]; };
   static constexpr uint32_t kCount = 512, kBuffer = 2048, kMsi = 312 + 32, kOwn = 1u << 31, kLast = 1u << 28, kFirst = 1u << 29;
   static constexpr uint32_t kPhy = 0x1c;
+  static uint32_t load;       // packets received in this second by both ports
+  static bool awake;
   static Tc956x *chips[2];   // running ports; the PCIe and bridge setup they share is done by port 0
   uint32_t port = 0, kMac = 0x40000, kXpcs = 0x43a00, kPma = 0x44000, kEmac = 0x1070, kMsigen = 0xf000, kClock = 0x1004, kReset = 0x1008;
   static constexpr uint64_t kBus = 0x1000000000ull;   // address of board memory as seen by MAC
@@ -162,6 +164,9 @@ class Tc956x {
     return mac(0x204) & 0xffff;
   }
 
+  // Under load the link must not sleep: while it wakes, the 32 KiB queue fills up and packets are lost here or, after our pause frame, in the switch.
+  void keepAwake(bool on) const { awake = on; pcie->dbi.update(0x80, 3, on ? 0 : 2); }
+
 public:
   uint32_t speed = 0;
 
@@ -232,6 +237,7 @@ public:
 
   // Once a second: the new speed or 0; -1 if nothing changed.
   int poll() {
+    if (!port) { if (awake && load < 5000) keepAwake(false); load = 0; }
     const uint32_t status = phy(0x11), code = status >> 7 & 7;
     const uint32_t now = (status & (1u << 10)) && (status & (1u << 11)) ? (code == 4 ? 2500 : code == 2 ? 1000 : code == 1 ? 100 : 10) : 0;
     if (now == speed) return -1;
@@ -252,12 +258,13 @@ public:
     IODelay(1000);
   }
 
+  bool full() const { return speed && ((tx[txAt].w[3] | tx[(txAt + 1) % kCount].w[3]) & kOwn); }   // one stays unused: a full ring looks empty to the DMA
   bool send(mbuf_t packet) {
     const size_t bytes = mbuf_pkthdr_len(packet);
     if (!speed || bytes > kBuffer) return false;
     IOLockLock(txLock);
     Descriptor &d = tx[txAt];
-    const bool free = !((d.w[3] | tx[(txAt + 1) % kCount].w[3]) & kOwn);   // one stays unused: a full ring looks empty to the DMA
+    const bool free = !full();
     if (free) {
       mbuf_copydata(packet, 0, bytes, data + (kCount + txAt) * uint64_t(kBuffer));
       const uint64_t at = bufferAt(kCount + txAt);
@@ -293,6 +300,7 @@ public:
       fill(rxAt);
       rxAt = (rxAt + 1) % kCount;
     }
+    if ((load += count) >= 5000 && !awake) keepAwake(true);
     if (count) {
       barrier();
       // Always the end of the ring: after an overrun the DMA waits at rxAt, and a tail equal to its position means "no buffers" to it.
@@ -312,6 +320,8 @@ extern kmod_info_t g_kernel_kmod_info;
 extern "C" void dragon_ethernet_init(void) __asm__("__GLOBAL__sub_I_DragonEthernet.cpp");
 
 Tc956x *Tc956x::chips[2];
+uint32_t Tc956x::load;
+bool Tc956x::awake;
 void dragonEthernetQuiesce() { Tc956x::quiesceAll(); }
 
 class DragonEthernet : public IOEthernetController {
@@ -345,14 +355,19 @@ public:
   // Waiting for IOBSD in the family's start can loop on our own provider; IOBSD already exists by now.
   UInt32 getFeatures() const override { return kIONetworkFeatureNoBSDWait; }
   IOReturn getHardwareAddress(IOEthernetAddress *out) override { memcpy(out->bytes, address, sizeof(address)); return kIOReturnSuccess; }
-  IOReturn enable(IONetworkInterface *) override { enabled = true; linkChanged(); return kIOReturnSuccess; }
-  IOReturn disable(IONetworkInterface *) override { enabled = false; return kIOReturnSuccess; }
-  // There is no queue, so the value goes to BSD as errno.
-  UInt32 outputPacket(mbuf_t packet, void *) override {
+  IOReturn enable(IONetworkInterface *i) override { enabled = true; linkChanged(); return i->startOutputThread(); }
+  IOReturn disable(IONetworkInterface *i) override { i->stopOutputThread(); enabled = false; return kIOReturnSuccess; }
+  // The stack keeps the queue and slows TCP down when it grows; with a ring that drops, every burst cost retransmissions.
+  bool configureInterface(IONetworkInterface *i) override { return IOEthernetController::configureInterface(i) && i->configureOutputPullModel(0) == kIOReturnSuccess; }
+  IOReturn outputStart(IONetworkInterface *i, IOOptionBits) override {   // on a thread of its own, so it may wait: 1 ms is 200 packets of 512
+    while (present && chip.full()) IOSleep(1);
+    mbuf_t packet = nullptr;
+    const IOReturn result = i->dequeueOutputPackets(1, &packet);
+    if (result != kIOReturnSuccess || !packet) return result;
     const bool ok = present && chip.send(packet);
     freePacket(packet);
-    ifnet_stat_increment_out(interface->getIfnet(), ok, 0, !ok);
-    return ok ? 0 : ENOBUFS;
+    ifnet_stat_increment_out(i->getIfnet(), ok, 0, !ok);
+    return kIOReturnSuccess;
   }
   IOReturn setPromiscuousMode(bool on) override { chip.promiscuous(on); return kIOReturnSuccess; }
   IOReturn setMulticastMode(bool) override { return kIOReturnSuccess; }

@@ -67,7 +67,7 @@ iperf3 for 8 seconds, the 2.5 GbE port against another machine on the same netwo
 |---|---|---|
 | Receive, Mbit/s | 2 348 | 2 348 |
 | Send, Mbit/s | 2 339 | 2 347 |
-| Both ways at once, receive + send, Mbit/s | 2 313 + 1 670 | 2 332 + 2 341 |
+| Both ways at once, receive + send, Mbit/s | 2 343 + 2 331 | 2 332 + 2 341 |
 | CPU time of iperf3, receive / send, % of one core | 70 / 5 | 13 / 6 |
 | Ping, average, ms (lower is better) | 0.8 | 2.0 |
 
