@@ -241,8 +241,8 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 - Model Mac17,16 (Mac mini): the same chip as in the UniXNU profile, but a desktop.
 - The serial number is computed from the processor's own number (SMEM item 137; `/sys/devices/soc0/serial_number` in Linux) with SHA-256.
   It is constant and different on every board.
-- `DragonWifi.cpp` puts the address of the wireless module into `/chosen` as `mac-address-wifi0`, as the boot loader of a Mac does. Without it
-  signing in to iCloud fails with `AAAbsintheError` -44006.
+- Signing in to iCloud wants `mac-address-wifi0` in `/chosen`, as the boot loader of a Mac leaves it; without it the error is
+  `AAAbsintheError` -44006. It is made from the same number, so the board stays one device with any wireless module or none.
 
 ## Disk
 

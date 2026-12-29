@@ -16,7 +16,7 @@ constexpr uint32_t kSpeed = 3200000;
 struct Ready { uint8_t address[6]; char firmware[58]; };   // same as in bluetooth/dragonbt.c
 kern_ctl_ref gControl;
 uint32_t gUnit;
-volatile bool gReady;
+volatile bool gReady, gAbsent;
 thread_call_t gSender;
 
 void send(void *, void *)
@@ -48,11 +48,19 @@ void publish(const uint8_t address[6])
 }
 }
 
+// No module in the slot. bluetoothd has to hear it at once: programs that ask before its 30 s are over never get an answer, and
+// Setup Assistant stays black.
+extern "C" void dragon_bluetooth_absent(void)
+{
+  gAbsent = true;
+  qbt_transport_power_result(true, ENXIO, nullptr, kSpeed);
+}
+
 extern "C" void dragon_bluetooth_probe(void)
 {
   static const qbt_transport_ops transport = {nullptr, [](void *) { thread_call_enter(gSender); },
     // bluetoothd waits for the daemon while it is absent (up to 30 s)
-    [](void *, bool on) -> int { if (gReady) qbt_transport_power_result(on, 0, nullptr, kSpeed); return 0; }};
+    [](void *, bool on) -> int { if (gReady) qbt_transport_power_result(on, 0, nullptr, kSpeed); else if (gAbsent) return ENXIO; return 0; }};
   kern_ctl_reg control{};
   strlcpy(control.ctl_name, "dev.q8b.bluetooth", sizeof control.ctl_name);
   control.ctl_flags = CTL_FLAG_PRIVILEGED | CTL_FLAG_REG_EXTENDED;

@@ -513,6 +513,8 @@ struct sheng_awdl_ops {
   int (*set_service_tlvs)(void *ctx, const uint8_t *tlvs, size_t len);
   /* APPLE80211_IOC_POST_PRESENCE_DONE: wifip2pd has posted this peer (see struct sheng_awdl_nodes). */
   void (*presence_done)(void *ctx, const uint8_t mac[6]);
+  /* Dragon Q8B: enN of the Wi-Fi interface; en0 is an Ethernet port if macOS was installed without a wireless module. */
+  void (*parent_name)(void *ctx, char name[16]);
 };
 
 /* ---- IPv6 neighbours on awdl0 ----
@@ -1890,11 +1892,11 @@ static inline SHENG_AWDL_NOINLINE int sheng_awdl_handle_ioctl(struct sheng_awdl_
     return 0;
   }
   case SHENG_A80211_VIRTUAL_IF_PARENT: {
-    static const char kParent[] SHENG_AWDL_DC = "en0";
     if (!buf || len < 4u) return err->err_inval;
     uint32_t n = len < 16u ? len : 16u;
-    memset(buf, 0, n);
-    memcpy(buf, kParent, 4u);
+    char parent[16] = "en0";
+    if (ops && ops->parent_name) ops->parent_name(ops->ctx, parent);
+    memcpy(buf, parent, n);
     *req_len = n;
     return 0;
   }

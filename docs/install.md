@@ -49,11 +49,13 @@ settings stay.
 
 ## Apple Account
 
-Signing in works both in the App Store and in System Settings. For System Settings two things are needed:
+Signing in works both in the App Store and in System Settings, with a wireless module or without one. A new account got
+`ICLOUD_UNSUPPORTED_DEVICE` until it was signed in on an iPhone and the old Macs (earlier installations) were removed from its device list.
+Both were done at once, so which of them helped is not known.
 
-- The wireless module: macOS sends the address of the Wi-Fi adapter along. Without one it ends with "could not communicate with the server".
-- Probably an account that already has iCloud. A new one got `ICLOUD_UNSUPPORTED_DEVICE` until it was signed in on an iPhone and the old Macs
-  (earlier installations) were removed from its device list. Both were done at once, so which of them helped is not known.
+The board stays the same device in the account when the wireless module is added. Its identifiers come from the number of the processor, and
+two clean installations got the same ones. A system installed with v0.1.9 or earlier has a random identifier and keeps it: after a clean
+installation the board appears in the account once more, and the old entry can be removed.
 
 iCloud Drive and Notes sync both ways. iCloud Keychain does not work. iMessage and FaceTime were not tested.
 

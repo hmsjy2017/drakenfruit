@@ -37,6 +37,7 @@ extern "C" {
 extern "C" bool sheng_ethernet_awdl_attach(int (*output)(mbuf_t), int (*request)(unsigned long, void *),
                                            int (*kernelRequest)(unsigned long, void *, void *, uint32_t));
 extern "C" void sheng_ethernet_awdl_link(bool up);
+extern "C" ifnet_t sheng_ethernet_ifnet(void);
 extern "C" ifnet_t sheng_ethernet_awdl_ifnet(void);
 extern "C" bool sheng_ethernet_awdl_mac(uint8_t out[6]);
 extern "C" void sheng_ethernet_awdl_post_event(uint32_t code, const void *payload, size_t length);
@@ -228,6 +229,10 @@ void drainAwdlNodes() {
   }
 }
 
+void opsParentName(void *, char name[16]) {
+  if (ifnet_t ifp = sheng_ethernet_ifnet()) snprintf(name, 16, "%s%u", ifnet_name(ifp), ifnet_unit(ifp));
+}
+
 const sheng_awdl_ops kAwdlOps = {
   nullptr,
   opsConfigure,
@@ -241,6 +246,7 @@ const sheng_awdl_ops kAwdlOps = {
   opsTxAction,
   opsSetServiceTlvs,
   opsPresenceDone,
+  opsParentName,
 };
 
 const sheng_awdl_errnos kAwdlErrnos = { EINVAL, EOPNOTSUPP };

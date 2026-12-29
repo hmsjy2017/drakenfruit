@@ -26,7 +26,8 @@ The result is `work/esp`, the contents of the EFI partition. `tools/build.sh` ha
 are patched on the spot, `bluetoothd` and `PlistFile` ([why](hardware.md)). Give the root of a macOS system volume in `SYSTEM`; the installer
 takes the volume it has just written. Without it there is no Bluetooth, and Setup Assistant cannot create a user.
 
-`work/chip-id` holds a random identifier; Ethernet addresses come from it. Keep it between builds.
+`work/chip-id` holds the identifier of the machine: Hardware UUID, UDID and the Ethernet addresses come from it. The installer makes it from
+the number of the processor, a build elsewhere makes a random one. Keep it between builds, or Apple sees another device.
 
 To put a new kernel on a board that is running Linux:
 

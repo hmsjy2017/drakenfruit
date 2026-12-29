@@ -40,7 +40,7 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 - **Sound**: HDMI, USB-C monitors, 3.5 mm headphones and headsets with a microphone and buttons, Bluetooth
 - **Ports**: NVMe, USB, both Ethernet ports
 - **Wireless**, with the module above: Wi-Fi, Bluetooth, AirDrop both ways, location and the automatic time zone
-- **Apple Account** in the App Store and in System Settings, with iCloud Drive and Notes; the latter needs the wireless module ([details](docs/install.md#apple-account))
+- **Apple Account** in the App Store and in System Settings, with iCloud Drive and Notes ([details](docs/install.md#apple-account))
 - **Sleep** from the Apple menu, by the power button and after idle time; a USB keyboard, a mouse or the power button wakes the board. It saves little: 9 W asleep
 - **Keychain**, on a software key store instead of the Secure Enclave
 

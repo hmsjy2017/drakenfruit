@@ -175,6 +175,11 @@ prepare() {
     mkdir -p "$ROOTFS"; zstd -dc "$MNT/disk/toolchain.tar.zst" | tar x -C "$ROOTFS"; rm "$MNT/disk/toolchain.tar.zst"
   fi
   [ -s "$WORK/chip-id" ] || [ ! -s "$MNT/disk/chip-id" ] || cp "$MNT/disk/chip-id" "$WORK/chip-id"
+  if [ ! -s "$WORK/chip-id" ]; then   # from the number of the processor: for Apple the board stays one device after a clean installation
+    local serial; serial=$(cat /sys/devices/soc0/serial_number 2>/dev/null || true)
+    if [[ $serial =~ ^[1-9][0-9]*$ ]]; then printf 'Dragon Q8B chip-id %s' "$serial" | sha256sum | cut -c1-16 > "$WORK/chip-id"
+    else echo "This Linux does not show the number of the processor: for Apple this will be a new device."; fi
+  fi
   "$ROOT/tools/build.sh" sources
 }
 

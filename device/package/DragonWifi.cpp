@@ -24,6 +24,7 @@ void sheng_wifi_net_start(const uint8_t address[6]);
 bool dragon_wifi_address(uint8_t address[6]);
 bool sheng_ethernet_awdl_mac(uint8_t out[6]);
 void sheng_wifi_awdl_start(const uint8_t address[6]);
+void dragon_bluetooth_absent(void);
 void _disable_preemption(void);
 void _enable_preemption(void);
 }
@@ -249,7 +250,6 @@ void work(void *, wait_result_t)
         if (kernel_thread_start([](void *, wait_result_t) {
           uint8_t address[6];
           if (dragon_wifi_address(address)) {
-            if (IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane)) { chosen->setProperty("mac-address-wifi0", address, 6); chosen->release(); }
             sheng_wifi_net_start(address);
             uint8_t awdl[6];
             for (unsigned i = 0; i < 60 && !sheng_ethernet_awdl_mac(awdl); ++i) IOSleep(500);   // awdl0 appears on a separate thread
@@ -259,7 +259,7 @@ void work(void *, wait_result_t)
         }, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
       }
     }
-  }
+  } else dragon_bluetooth_absent();   // the other half of the same module
   thread_terminate(current_thread());
 }
 }

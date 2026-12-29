@@ -437,8 +437,8 @@ extern "C" void dragon_devices_probe(void)
   dragon_audio_probe();
   dragon_display_probe();
   dragon_usb_probe();
-  dragon_wifi_probe();
   dragon_bluetooth_probe();
+  dragon_wifi_probe();
   thread_t thread = nullptr;
   if (kernel_thread_start(startEthernet, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

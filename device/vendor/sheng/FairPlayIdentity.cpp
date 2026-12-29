@@ -9,6 +9,7 @@
 // so XNU publishes IOPlatformSerialNumber for apsd/IDS, while unique-device-id and product-id stay strictly FairPlayIOKit-only.
 // The values are SHA-256(label || /chosen unique-chip-id), as SoftwareAES derives its keys (FairPlayIdentity.h).
 // fp-identity=0 turns all answers off; platform-serial=0 restricts serial-number back to FairPlayIOKit only.
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IORegistryEntry.h>
 #include <IOKit/IOService.h>
@@ -145,6 +146,22 @@ extern "C" void sheng_fp_publish_platform_properties(void)
 {
     if (!enabled() || !platformSerialEnabled()) {
         return;
+    }
+    // Dragon Q8B: signing in to iCloud wants the Wi-Fi address that iBoot leaves here. The module may be absent or replaced, so it is
+    // made from the processor like the serial number; Wi-Fi itself uses the address of the module.
+    uint64_t chip = 0;
+    IORegistryEntry *chosen = chipId(&chip) ? IORegistryEntry::fromPath("/chosen", gIODTPlane) : nullptr;
+    if (chosen) {
+        static const char label[] = "Dragon Q8B Wi-Fi address";
+        uint8_t digest[SHA256_DIGEST_LENGTH];
+        SHA256_CTX context;
+        SHA256_Init(&context);
+        SHA256_Update(&context, label, sizeof label - 1);
+        SHA256_Update(&context, &chip, sizeof chip);
+        SHA256_Final(digest, &context);
+        digest[0] = (digest[0] & 0xfc) | 2;   // unicast, locally administered
+        chosen->setProperty("mac-address-wifi0", digest, 6);
+        chosen->release();
     }
     IOPlatformExpert *root = IOService::getPlatform();
     if (!root) {
