@@ -50,6 +50,7 @@ for line in (module / 'tools/sources.txt').read_text().splitlines():
     tree, _, name = line.strip().rpartition(':')
     if not name or line.startswith('#') or tree in ('ath12k', 'mhi', 'qmi') or re.search(r'nw_(mhi|qrtr|qrtr_mhi|pci|wifi|debug)\.c$|mhi_hook', name): continue
     path = module / ('out' if tree == 'generated' else f'out/{tree}' if tree else '') / name
+    if 'nw_awdl_' in name: path = mt76 / path.name   # edits.py has its own copy
     extra = {'mac80211', 'cfg80211', 'crypto'} & {tree} or ({'cfg80211'} if tree or 'nw_cfg80211_' in name or 'awdl_bridge' in name else {'mac80211'} if 'nw_fils' in name else {'crypto', 'mac80211'} if 'nw_crypto_mac' in name else set())
     include = [i for t in sorted(extra) for i in (['-I', module / 'shim/crypto', '-I', module / 'out/crypto'] if t == 'crypto' else ['-I', module / 'out' / t])]
     if name == 'aes-siv.c': include += ['-Daes_siv_encrypt=nw_aes_siv_encrypt', '-Daes_siv_decrypt=nw_aes_siv_decrypt']

@@ -351,6 +351,8 @@ int main(void)
       const size_t total = left < head ? SIZE_MAX : p[0] == 2 ? 5u + (p[3] | p[4] << 8) : 4u + p[3];
       if (left && (p[0] < 1 || p[0] > 3)) FAIL("bluetoothd sent a packet of type %02x", p[0]);
       if (total > left) { memmove(b, p, left); have = left; if (left == sizeof b) FAIL("packet too long"); break; }
+      // Scan without the filter of duplicates: MediaTek reports a neighbour once, and macOS takes it for gone in 30 s, AirDrop with it.
+      if (p[0] == 1 && p[3] >= 2 && p[2] == 0x20 && (p[1] == 0x0c || p[1] == 0x42)) b[at + 5] = 0;
       if (p[0] == 1) command(p[1] | p[2] << 8, p + 4, p[3]);
       else if (p[0] == 2) { const IOReturn error = (*interface)->WritePipe(interface, pipes[kOut], (void *)(p + 1), (uint32_t)total - 1); if (error) FAIL("USB: output: %x", error); }
       else {
