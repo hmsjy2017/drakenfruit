@@ -1,5 +1,4 @@
 # Roadmap
 
-- iCloud Keychain, and a check of iMessage and FaceTime.
-- A test on the 32 GB board. The installer already computes the memory layout for it; there is no such board to try, so reports are welcome.
+- A native Metal driver for the Adreno 690, without the translation to Vulkan. In progress as an experiment: a port of UniXNU's NativeMetal.
 - Other macOS versions: each needs its own UniXNU profile and matching offsets in the Bluetooth patch and `text_fixups`.
