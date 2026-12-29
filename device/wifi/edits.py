@@ -20,6 +20,9 @@ edit('mt7921/mcu.c', ('\t\tieee80211_ready_on_channel(dev->mt76.phy.hw);\n', '\t
 edit('mt7921/main.c', ('\tieee80211_remain_on_channel_expired(phy->mt76->hw);\n', '\tieee80211_remain_on_channel_expired(phy->mt76->hw);\n\tdragon_awdl_window(0);\n'),
      ('\t\terr = mt7921_mcu_abort_roc(phy, vif, phy->roc_token_id);\n', '\t\terr = mt7921_mcu_abort_roc(phy, vif, phy->roc_token_id), dragon_awdl_window(0);\n'))
 edit('tx.c', ('\tif (cb->pktid < MT_PACKET_ID_FIRST) {\n\t\tstruct ieee80211_rate_status rs = {};\n', '\tif (cb->pktid < MT_PACKET_ID_FIRST) {\n\t\tstruct ieee80211_rate_status rs = {};\n\n\t\tdragon_awdl_sent(skb);\n'))
+# We answer message 1 of the WPA handshake in under 1 ms. A UniFi access point acknowledges message 2, loses it and never asks again: most joins
+# after the first one ended with reason 15. 20 ms later it takes it.
+edit('mt76_connac_mac.c', ('\tif (txwi[2] & cpu_to_le32(MT_TXD2_FIX_RATE)) {\n', '\tif (skb->protocol == cpu_to_be16(ETH_P_PAE)) mdelay(20);\n\tif (txwi[2] & cpu_to_le32(MT_TXD2_FIX_RATE)) {\n'))
 # AWDL frame rate: OFDM 6 Mbit/s for management, 54 for data; otherwise the home channel rate would be used on 5 GHz.
 # The bridge sends everything without acknowledgement; unicast data needs it, a lost frame is not repeated otherwise.
 edit('mt76_connac_mac.c', ('\tif (txwi[2] & cpu_to_le32(MT_TXD2_FIX_RATE)) {\n', '\tif (vif && vif->type == NL80211_IFTYPE_P2P_DEVICE) { if (dragon_awdl_burst(txwi, skb->data, wmm_idx)) return; txwi[2] |= cpu_to_le32(MT_TXD2_FIX_RATE); }\n\tif (txwi[2] & cpu_to_le32(MT_TXD2_FIX_RATE)) {\n'),
@@ -46,7 +49,7 @@ for old in ('\tmsg = nlmsg_new(100 + status->len, gfp);\n', '\tunsigned int dura
 events.write_text(text)
 with (mt76 / 'mt76.h').open('a') as f: f.write('struct mt792x_dev;\nvoid dragon_awdl_peer(struct mt792x_dev *dev, struct ieee80211_vif *vif, bool on);\nvoid dragon_awdl_station(__le32 *txwi, const u8 *to);\nbool dragon_awdl_burst(__le32 *txwi, const u8 *frame, u8 wmm);\nbool dragon_awdl_rx(struct sk_buff *skb);\nvoid dragon_awdl_window(u32 mhz);\nvoid dragon_awdl_sent(struct sk_buff *skb);\n')
 # AWDL bulk data without the hardware data path of ath12k: the default is 4 windows of 64 ms a second on three channels and 3 frames in flight.
-# While data waits or moves and Wi-Fi is not associated, all 16 slots stay on one 5 GHz channel, the peer follows; for single slots the
+# While data waits or moves, all 16 slots stay on one 5 GHz channel, the peer follows, and Wi-Fi gets what is left; for single slots the
 # chip often gives the channel too late. Of equally frequent channels of
 # the peer the last is taken: 44 rather than 149, which Europe limits.
 for name in ('nw_awdl_bridge.c', 'nw_awdl_proto.c'): shutil.copyfile(module / 'src' / name, mt76 / name)
@@ -64,7 +67,49 @@ edit('nw_awdl_proto.c', ('        if (cnt > best_cnt) {\n', '        if (cnt >= 
 edit('nw_awdl_bridge.c', ('  uint64_t step_slot_us = now_ms * 1000ULL;\n', '  uint64_t step_slot_us = now_ms * 1000ULL;\n'
      '  if (!READ_ONCE(g_awdl_dp_ops)) {\n'
      '    if (rt->tx_count >= 4u || drained_rx >= 4u || (rt->tx_count && !coex.connected && !(rt->tx_slots[rt->tx_head].frame[0] & 1u))) rt->proto.xfer_lock_until_ms = now_ms + 2500ULL;\n'
-     '    rt->proto.suppress_ch6_in_xfer = !coex.connected && rt->proto.xfer_lock_until_ms > now_ms;\n  }\n'),
+     '    rt->proto.suppress_ch6_in_xfer = rt->proto.xfer_lock_until_ms > now_ms;\n'
+      '    if (rt->proto.suppress_ch6_in_xfer) coex.sta_active = coex.high_throughput = coex.bulk_throughput = false;\n  }\n'),
+     ('      max_coalesce_slots = 2u;\n', '      max_coalesce_slots = rt->proto.suppress_ch6_in_xfer ? 4u : 2u;\n'),
+     # While Wi-Fi is associated, the chip takes 135 ms to give another channel, 16 ms for that of the network. A slot lasts 65 ms,
+     # so ask that much ahead. With other traffic or with nobody near there is one window a second: slot 10, where Apple
+     # devices are on 44 whatever else they do, or slot 8, channel 6. Longer windows only while data moves:
+     # an access point dropped us for them (reason 34).
+     ('  next_slot_freq = nw_awdl_proto_slot_freq_mhz(', '  if (active_home_freq != 0u) {\n'
+      '    early_slot = nw_awdl_proto_slot_at(&rt->proto, (now_ms + NW_AWDL_OTHER_CHANNEL_MS) * 1000ULL);\n'
+      '    early_freq = peer_count ? nw_awdl_proto_slot_freq_mhz(&rt->proto, early_slot, now_ms) : nw_awdl_chan_to_freq(rt->proto.idle_chanseq[early_slot]);\n'
+      '    early_dwell = nw_awdl_proto_multi_slot_dwell_ms(&rt->proto, now_ms + NW_AWDL_OTHER_CHANNEL_MS, rt->proto.suppress_ch6_in_xfer ? 4u : 2u);\n  }\n'
+      '  next_slot_freq = nw_awdl_proto_slot_freq_mhz('),
+     ('  uint32_t next_slot_freq = 0;\n', '  uint32_t next_slot_freq = 0;\n  uint32_t early_freq = 0, early_dwell = 0;\n  uint8_t early_slot = 0u;\n'),
+     ('#define NW_AWDL_MIN_LAUNCH_SLOT_MS ', '#define NW_AWDL_OTHER_CHANNEL_MS      135u\n#define NW_AWDL_MIN_LAUNCH_SLOT_MS '),
+     ('  if (target_freq != 0u) {\n    if (!rt->p2p_started) {\n', '''  if (coex.connected && coex.home_freq_mhz != 0u && rt->p2p_started && roc && rt->p2p_vdev_id != NW_P2P_VDEV_INVALID) {
+    if (roc->state != NW_ROC_IDLE) {
+      if (roc->target_freq_mhz != coex.home_freq_mhz && roc->target_freq_mhz != target_freq && lx_now_ms() < rt->hw_roc_slot_end_ms) return;
+    } else {
+      const bool busy = (coex.sta_active || coex.high_throughput || coex.bulk_throughput || !peer_count) && (!has_tx_data || !peer_count);
+      const bool ch6 = early_freq == NW_AWDL_SOCIAL_CH_6_MHZ;
+      const uint64_t at = now_ms + NW_AWDL_OTHER_CHANNEL_MS;
+      const bool boost = rt->discovery_boost_until_ms > now_ms || rt->active_peer_boost_until_ms > now_ms;
+      uint64_t cookie = 0;
+      if (early_freq != 0u && early_freq != coex.home_freq_mhz && early_dwell >= NW_AWDL_MIN_ROC_DWELL &&
+          (!busy || early_slot == (ch6 ? 8u : 10u)) && !(busy && ch6 && now_ms - rt->last_ch6_roc_ms < NW_AWDL_STA_CH6_THROTTLE_MS) &&
+          at - rt->last_offchan_roc_end_ms >= awdl_offchan_roc_gap_ms(&coex, early_freq, escalated, peer_count, has_tx_data, has_tx_data, boost) &&
+          nw_roc_request(roc, nw_mainline_p2p_vdevs(), &coex, rt->p2p_vdev_id, early_freq, early_dwell, now_ms, &cookie) == 0) {
+        rt->hw_roc_slot_end_ms = at + early_dwell;
+        rt->hw_roc_req_dwell_ms += NW_AWDL_OTHER_CHANNEL_MS;
+        rt->offchan_gap_until_ms = 0u;
+        rt->tx_kick = true;
+        if (ch6) rt->last_ch6_roc_ms = now_ms;
+        if (peer_count == 0u) awdl_idle_sweep_note(rt, early_freq, idle_unique_offchans);
+        nw_awdl_bridge_drain_scan_events();
+        return;
+      }
+      if (target_freq != 0u && target_freq != coex.home_freq_mhz) return;
+    }
+  }
+
+  if (target_freq != 0u) {
+    if (!rt->p2p_started) {
+'''),
      # Bursts: ask a peer with a station record for a block acknowledgement session, then send QoS frames while the queue is long; single
      # packets go past the session (mt7921.c).
      ('            erc = nw_awdl_data_encap(&rt->proto, slot->frame, elen,\n', '            erc = (nw_awdl_burst_state(slot->frame) > 1 && rt->tx_count >= 8u ? nw_awdl_data_encap_qos0 : nw_awdl_data_encap)(&rt->proto, slot->frame, elen,\n'),

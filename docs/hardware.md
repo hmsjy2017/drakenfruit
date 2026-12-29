@@ -207,7 +207,7 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 ## AirDrop
 
 - AirDrop works over AWDL: `awdl0` is made by `vendor/sheng/wifi/WifiAwdl.cpp` on top of cfg80211 on the same MT7922. Tested both ways with a
-  MacBook next to the board, but slow: 100 MB to it took 5 to 15 minutes. Not tested while Wi-Fi is connected.
+  MacBook next to the board, but slow: 100 MB to it took 5 to 15 minutes.
 - The Share menu and AirDrop need an unlocked key store. There is no Secure Enclave here; the software `AppleKeyStoreState` plays its part:
   the key is random, created on first start and kept on the Data volume. **So keys have no hardware protection.**
 - Some Apple services refuse to run in a virtual machine, while AMFI needs the `vmm-present` flag. `vmm-hide` in `board.toml` hides it from
