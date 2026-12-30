@@ -2,9 +2,10 @@
 
 ## Requirements
 
-- **Radxa Dragon Q8B.** The 16 and 8 GB versions work; of 8 GB macOS sees 7. Nobody has tried 32 GB; the kernel would use about 15 GiB.
-- **NVMe drive, 128 GB or larger**, in either M.2 M-key slot. It is erased. About 70 GB go to the system volumes and to a build directory that updates need; macOS gets
-  the rest, at most 1 TiB.
+- **Radxa Dragon Q8B with 8 or 16 GB of memory**; of 8 GB macOS sees 7. Nobody has tried 32 GB; the kernel would use about 15 GiB. The 4 GB
+  version cannot work: the kernel lives in the memory above the address of 4 GiB, and that board has only 2 GiB there. The installer checks it.
+- **NVMe drive, 128 GB or larger**, in either M.2 M-key slot. It is erased. About 70 GB go to the system volumes and to a build directory
+  that updates need; macOS gets the rest, at most 1 TiB.
 - **Linux on a USB stick or a microSD card.** Preferred: [Armbian](https://armbian.com/boards/radxa-dragon-q8b) for this board, tested with
   26.11. Radxa OS works too. The regular Ubuntu 26.04.1 Desktop arm64 also works, but needs [changes in the BIOS](#regular-ubuntu). Other
   arm64 distributions need either the `apfs` module or headers of the running kernel, so that the installer can build the module. 1 GB of
@@ -28,8 +29,7 @@
 
 1. Checks the board, memory, network, Secure Boot, boot order and APFS support. Nothing is changed before you confirm.
 2. Asks for the macOS version, the drive if there are several, whether to update or to install from scratch, and for the
-   [graphics driver](hardware.md#metal): the native one or Metal through Vulkan. An update keeps the driver that is
-   installed unless you choose another, so systems from before v0.2.0 stay on Vulkan until you pick the native one.
+   [graphics driver](hardware.md#metal): the native one or Metal through Vulkan.
 3. Downloads the system volumes from Apple straight to their partitions and compiles the kernel at the same time.
 4. Creates an empty Data volume and a boot entry. The first start opens Apple's setup assistant.
 
@@ -45,9 +45,10 @@ installation took 6 minutes on a fast connection.
 ## Updates
 
 Do not update from System Settings: that would replace the system volumes with ones this kernel does not match, and macOS would not start.
-The kernel therefore refuses to run `softwareupdated`. Setup Assistant still asks about automatic updates;
-the answer changes nothing. To update, run the installer again and choose *Update*. Users, files, programs and
-settings stay.
+The kernel therefore refuses to run `softwareupdated`. Setup Assistant still asks about automatic updates; the answer changes nothing.
+
+To update, run the installer again and choose *Update*. Users, files, programs and settings stay, and so does the graphics driver: a system
+from before v0.2.0 stays on Metal through Vulkan until you choose *Native Metal*. The same way leads back.
 
 ## Apple Account
 
@@ -56,7 +57,7 @@ Signing in works both in the App Store and in System Settings, with a wireless m
 Both were done at once, so which of them helped is not known.
 
 The board stays the same device in the account when the wireless module is added. Its identifiers come from the number of the processor, and
-two clean installations got the same ones. A system installed with v0.1.9 or earlier has a random identifier and keeps it: after a clean
+every clean installation got the same ones. A system installed with v0.1.9 or earlier has a random identifier and keeps it: after a clean
 installation the board appears in the account once more, and the old entry can be removed.
 
 Erasing the drive without signing out first is fine: Setup Assistant did not ask for the previous account, there is no Activation Lock.

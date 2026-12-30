@@ -91,7 +91,7 @@ kernel_args = ["wifi-hw-csum=0", "awdl=1", "deny-exec=/usr/libexec/mobileactivat
   # In-kernel key store: there are no device passcodes, the wrapping key is random, lives on Data and is created on first start.
   # aks-keybag=1: Setup Assistant asks it for the disk owner, without an answer it stops at "Manually Reformatted Disk Detected".
   # No aks-sls=3, that is for iPadOS.
-  # aks-refkey=1: keys for keychain items with an access control, Safari's check for leaked passwords makes one.
+  # aks-refkey=1: keys for keychain items with an access control.
   "aks=1", "aks-keybag=1", "aks-refkey=1", "aks-data-identity=2", "offline-key-events=1",
   # vmm-present is needed by AMFI, but these services refuse to work in a "virtual machine", and this is real hardware.
   "vmm-hide=adid,locationd,fairplayd,fairplaydeviceidentityd,akd,apsd,identityservicesd,imagent,AirPlayXPCHelper,AirPlayUIAgent,sharingd,rapportd,ControlCenter,wifip2pd,Weather,WeatherWidget,AppleIDSettings",

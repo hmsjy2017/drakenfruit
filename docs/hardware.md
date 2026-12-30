@@ -84,8 +84,8 @@ the system cannot create a key request (error -42966).
   archives.
 - What works is compared with an M1 by a set of 1049 small programs, one per feature or format: 981 give the same result. The rest: ray
   tracing, mesh shaders, Metal 4, imageblocks, vertex amplification, variable rasterization rate, sparse textures, visible function
-  tables, programmable sample positions, alpha to coverage, raster order groups, HDR photos, drawing to RGB9E5, vertex strides over 4095 bytes, and rounding in
-  16-bit formats, depth included.
+  tables, programmable sample positions, alpha to coverage, raster order groups, HDR photos, drawing to RGB9E5, vertex strides over 4095
+  bytes, and rounding in 16-bit formats, depth included.
 - UBWC, the color compression of Adreno, is off for depth, for 8-bit formats and for textures that a shader writes: Adreno 690 loses the
   picture there. Core Animation writes such textures without the usual usage flag, but marks them with bit 0x10000.
 - Things that hang the GPU: early Z with late writes when there is no depth test, gathering from an empty buffer descriptor, and a shader
@@ -93,7 +93,8 @@ the system cannot create a key request (error -42966).
 - `CP_MEMCPY` and indirect arguments are read by the command processor itself. It does not wait for the previous submission after
   `CP_WAIT_FOR_IDLE` alone, `CP_WAIT_FOR_ME` is needed too: without it buffers sometimes kept old contents.
 - WebGPU in Safari passes most of what was run of the official conformance tests (`api,operation`: render passes, rendering, compute, memory
-  synchronization, vertex state, initialization): 3 666 of 3 814. Of the 148 failures 84 are in two tests that take the largest vertex stride and offset.
+  synchronization, vertex state, initialization): 3 666 of 3 814. Of the 148 failures 84 are in two tests that take the largest vertex
+  stride and offset.
 
 ### Through Vulkan
 
@@ -108,9 +109,9 @@ the system cannot create a key request (error -42966).
 
 ## OpenGL
 
-- OpenGL in macOS runs on top of Metal (`AppleMetalOpenGLRenderer`), up to version 4.1. The renderer accepts only GPUs it knows, so it sees
-  the device name with ` (as NVIDIA)` appended, and the system's `libGLDPlugin` translates GL IR shaders
-  (`patches/AdrenoMetal/opengl.patch`).
+- OpenGL in macOS runs on top of Metal (`AppleMetalOpenGLRenderer`), up to version 4.1. The renderer accepts only GPUs it knows, so both
+  drivers pretend to be from NVIDIA there: the native one in the vendor name, the other in the device name. The system's `libGLDPlugin`
+  translates GL IR shaders.
 - Windows: Apple's kernel holds the front and back buffers of a window surface, here the plug-in does (`NBGLDrawable`); AppKit takes the
   front one in the same process. WebGL in Safari works through Metal.
 - Tessellation and some geometry shaders take the renderer's software path. A `GL_SAMPLES_PASSED` query with multisampling counts pixels,
@@ -245,8 +246,7 @@ the system cannot create a key request (error -42966).
   the password is not stored at all and Setup Assistant waits forever after *Create a Mac Account*. `installer/resign.py --return-zero` makes
   its module `PlistFile` say that no user is eligible, so every password is an ordinary salted hash. FileVault is therefore not available.
 - The patched module is shown over Apple's by `addon-opendirectory.patch`; the volume itself is not changed.
-- `aks-refkey=1` lets the software key store make keys for keychain items with an access control. Safari's check for leaked passwords needs
-  one. Not tested with real saved passwords.
+- `aks-refkey=1` lets the software key store make keys for keychain items with an access control.
 
 ## Bluetooth
 

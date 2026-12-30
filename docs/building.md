@@ -4,8 +4,7 @@ The installer builds everything on the board, so you need this page only to chan
 
 ## On Linux
 
-Any Linux with docker, x86_64 or arm64, is enough. It takes about
-20 GB of disk; compiling took 4 minutes on the board itself and 2.5 minutes with 12 threads of an x86_64 server. Building the toolchain
+Any Linux with docker, x86_64 or arm64, is enough. It takes about 20 GB of disk; compiling took 4 minutes on the board itself and 2.5 minutes with 12 threads of an x86_64 server. Building the toolchain
 from source takes another 25 and 10 minutes.
 
     git clone https://github.com/wf1nder/drakenfruit && cd drakenfruit

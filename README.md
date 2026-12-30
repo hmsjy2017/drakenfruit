@@ -22,8 +22,8 @@ Start Linux on the board from a USB stick or a microSD card (preferably [Armbian
 
     sudo bash -c "$(wget -qO- https://raw.githubusercontent.com/wf1nder/drakenfruit/main/install.sh)"
 
-You need an NVMe drive of 128 GB or more (**it will be erased**) and Internet access. It takes 6 minutes plus the download of 15 GB: for
-license reasons the kernel is compiled on your board. [Details and requirements](docs/install.md)
+You need an NVMe drive of 128 GB or more (**it will be erased**) and Internet access. It took 6 minutes on a fast
+connection, with 15 GB to download. For license reasons the kernel is compiled on your board. [Details and requirements](docs/install.md)
 
 > [!WARNING]
 > - Apple's license allows macOS only on Apple computers. Running it here is your own responsibility.
@@ -39,7 +39,7 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 
 **Works**
 
-- **System**: macOS 27.3 with SIP, shutdown and restart; about 20 seconds from the Radxa logo to the desktop
+- **System**: macOS 27.3 with SIP; shutdown and restart; about 20 seconds from the Radxa logo to the desktop
 - **CPU and memory**: all 8 cores, the fast ones first; 15 of 16 GiB
 - **Graphics**: [native Metal driver](docs/hardware.md#metal), OpenGL 4.1, WebGL, WebGPU, desktop at 60 fps, screen recording
 - **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), both with hot plug; they sleep when macOS turns the display off
@@ -65,14 +65,15 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 > Safari with WebGL and WebGPU, OpenGL and most apps work. Ray tracing, mesh shaders and Metal 4 are not, so some apps and games draw wrong or
 > do not start. [How it works](docs/hardware.md#metal)
 
-Tested on the 16 and 8 GB boards, not on 32 GB. What comes next: [roadmap](docs/roadmap.md).
+**Which boards**: 8 and 16 GB work, 32 GB was not tested. **4 GB will not work**: that is too little for this kernel, the installer
+stops with an error ([why](docs/install.md#requirements)).
 
 ## Performance
 
 CPU, memory and network speed are on a par with Linux on the same board. 4 KiB disk writes are much slower. 3D graphics is about 11 % slower
 in GravityMark, with the native Metal driver.
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/compute-dark.svg"><img src="docs/img/compute-light.svg" alt="CPU and memory tests: macOS and Linux are within 8 percent of each other"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/compute-dark.svg"><img src="docs/img/compute-light.svg" alt="CPU and memory tests: macOS is on a par with Linux, up to 11 percent faster in memory copying"></picture>
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/graphics-dark.svg"><img src="docs/img/graphics-light.svg" alt="Graphics tests: the native Metal driver is faster than Metal through Vulkan and close to Linux in GravityMark"></picture>
 
