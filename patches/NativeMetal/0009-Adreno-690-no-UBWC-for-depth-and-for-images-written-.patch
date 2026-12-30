@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 17:33:14 +0000
+Subject: [PATCH 09/35] Adreno 690: no UBWC for depth and for images written by
+ shaders
+
+The A690 has the broken depth/stencil UBWC quirk, and before A7xx storage images cannot stay compressed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm | 16 ++++++++++++----
+ 1 file changed, 12 insertions(+), 4 deletions(-)
+
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 4aa7835..b332b0c 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1010,6 +1010,9 @@ static inline BOOL nm_v2_is_depth_stencil_format(uint16_t fmt) {
+ }
+ 
+ static inline BOOL nm_v2_is_depth_ubwc_format(uint16_t fmt) {
++#if NM_A6XX
++    return NO; // Turnip: broken_ds_ubwc_quirk of the A690
++#endif
+     if (fmt == NM_FMT_DEPTH16_UNORM || fmt == NM_FMT_DEPTH32_FLOAT) return YES;
+     if (fmt == NM_FMT_DEPTH32_FLOAT_STENCIL8) {
+         static const BOOL sDisableD32fs8Ubwc = []() {
+@@ -20434,6 +20437,11 @@ static inline BOOL nm_v2_tiled63_mips_enabled(uint32_t chipId) {
+     return (sEnv >= 0) ? (sEnv != 0 ? YES : NO) : ((chipId == NM_ADRENO750_CHIP_ID) ? YES : NO);
+ }
+ 
++// Before A7xx an image that a shader both reads and writes cannot be compressed, and the usage does not say which it will be.
++static inline BOOL nm_v2_usage_allows_ubwc(MTLTextureUsage usage) {
++    return !NM_A6XX || (usage != MTLTextureUsageUnknown && (usage & MTLTextureUsageShaderWrite) == 0);
++}
++
+ static inline BOOL nm_v2_multimip_ubwc_enabled(void) {
+     static const BOOL sEnable = []() {
+         const char *e1 = getenv("NATIVE_METAL_DISABLE_MULTIMIP_UBWC");
+@@ -20566,7 +20574,7 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
+         const BOOL isSmallHeapRt =
+             ((uint64_t)desc.width * (uint64_t)desc.height) < 32768ULL;
+         const BOOL wantUbwc =
+-            !sDisableHeapUbwc && !isSmallHeapRt &&
++            !sDisableHeapUbwc && !isSmallHeapRt && nm_v2_usage_allows_ubwc(usage) &&
+             ((isRt && (!isStorage || !sDisableHeapStorageUbwc)) ||
+              (!isRt && isStorage && allowHeapCsOnlyUbwc && !isSmallCsOnly));
+         if (wantUbwc) {
+@@ -20589,7 +20597,7 @@ static inline uint16_t nm_v2_heap_color_layout_for_desc(MTLTextureDescriptor *de
+         desc.width <= 512 && desc.height <= 512;
+     const BOOL isSmallHeapMipRt =
+         ((uint64_t)desc.width * (uint64_t)desc.height) < 32768ULL;
+-    if (nm_v2_multimip_ubwc_enabled() && !sDisableHeapUbwc && !isSmallHeapMipRt &&
++    if (nm_v2_multimip_ubwc_enabled() && nm_v2_usage_allows_ubwc(usage) && !sDisableHeapUbwc && !isSmallHeapMipRt &&
+         (mips > 1 || slices > 1) &&
+         nm_v2_is_tiled63_color_tex_type(desc.textureType) &&
+         (desc.storageMode == MTLStorageModePrivate || desc.storageMode == MTLStorageModeMemoryless || sharedRtAllowed) &&
+@@ -45622,7 +45630,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+                          MTLTextureUsagePixelFormatView)) == 0));
+     NmA740Ubwc4Layout ubwc{};
+     const BOOL ubwcEligible =
+-        !sDisableUbwc &&
++        !sDisableUbwc && nm_v2_usage_allows_ubwc(desc.usage) &&
+         (is2dOrMsaa || isDepthArrayUbwc || is3dUbwc) &&
+         mips == 1 && (layers == 1 || isDepthArrayUbwc || is3dUbwc) &&
+         desc.width >= NM_A740_UBWC_MIN_WIDTH &&
+@@ -45924,7 +45932,7 @@ static void nm_v2_log_nil_tex(const char *method, const char *reason,
+             nm_v2_small_cs_tile63_enabled(chipId) &&
+             desc.width <= 512 && desc.height <= 512;
+         NmA740Ubwc4MipLayout ubwcMip{};
+-        if (nm_v2_multimip_ubwc_enabled() && !sDisableUbwc &&
++        if (nm_v2_multimip_ubwc_enabled() && !sDisableUbwc && nm_v2_usage_allows_ubwc(desc.usage) &&
+             isRtOrStorage && !isSmallCsOnlyMip && (isPrivOrMem || isSharedRtUbwc) &&
+             nm_v2_is_tiled63_color_tex_type(desc.textureType) &&
+             desc.width >= NM_A740_UBWC_MIN_WIDTH && desc.height >= 16 &&

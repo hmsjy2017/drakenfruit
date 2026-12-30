@@ -1,0 +1,79 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:11:49 +0000
+Subject: [PATCH 11/35] Hazards of UBWC mip levels: their own ranges, and
+ attachments stay written after a barrier inside the pass
+
+Without it a level drawn from the previous one was read before it was flushed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ rust/metal-plan/src/batch_builder.rs | 22 ++++++++++++++++++++++
+ rust/native-metal-v2-ffi/src/lib.rs  |  5 ++---
+ 2 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/rust/metal-plan/src/batch_builder.rs b/rust/metal-plan/src/batch_builder.rs
+index 3232865..13e2c64 100644
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -3851,6 +3851,8 @@ impl CommandPlan {
+ 
+         let mut cur_pass_id = 0u32;
+         let mut cur_pass_unsplittable = false;
++        let mut cur_pass_desc = None;
++        let mut cur_pass_first_cmd = 0usize;
+ 
+         // R16-2 / v504: 256-slot direct-mapped generation-stamped L1 cache (4 KiB) in
+         // `PrepareScratch` so multi-resource draws (10-25 bound textures/UBOs per draw)
+@@ -4838,6 +4840,8 @@ impl CommandPlan {
+                 } => {
+                     cur_pass_id = pass_id;
+                     cur_pass_unsplittable = unsplittable;
++                    cur_pass_desc = desc;
++                    cur_pass_first_cmd = commands.len();
+                     cur_pass_vis_buf_size = 0;
+                     bump_pass_read_synced(pass_read_synced_gen, pass_read_synced_cur_gen);
+                     let vis_entry = pass_visibility_for(pass_visibility, pass_id);
+@@ -6473,6 +6477,24 @@ impl CommandPlan {
+                     }
+                 }
+                 PlannedOp::EndPass { pass_id } => {
++                    // A barrier inside the pass clears the history of the attachments although the
++                    // draws after it write them again: the next reader has to wait for those.
++                    if commands[cur_pass_first_cmd..]
++                        .iter()
++                        .any(|c| c.opcode == CommandOpcode::Barrier as u16 && c.pass_id == pass_id)
++                    {
++                        if let Some(rp) = cur_pass_desc.map(|i| &arenas.pass_descs[i as usize]) {
++                            for att in rp.color_attachments.iter().filter(|a| a.texture.id != 0) {
++                                hazards.push_access_only_view(registry, att.texture, stage_mask::COLOR_OUTPUT, ACCESS_WRITE);
++                                if let Some(tok) = att.resolve_texture {
++                                    hazards.push_access_only_view(registry, tok, stage_mask::COLOR_OUTPUT, ACCESS_WRITE);
++                                }
++                            }
++                            if let Some(ds) = &rp.depth_stencil_attachment {
++                                hazards.push_access_only_view(registry, ds.texture, stage_mask::DEPTH_STENCIL, ACCESS_WRITE);
++                            }
++                        }
++                    }
+                     commands.push(NmCommandRecord {
+                         opcode: CommandOpcode::EndPass as u16,
+                         flags: command_flags::SAFE_SPLIT_POINT,
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index 8eb3ace..43ac058 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -3706,11 +3706,10 @@ fn resource_create_view_impl(
+         height,
+         stride_bytes,
+     };
+-    // Sub-range mip/slice/buffer views on non-UBWC parents retain their exact `(offset, size)`
++    // Sub-range mip/slice/buffer views (of UBWC parents: the range of their pixels) retain their exact `(offset, size)`
+     // byte range in `ResourceRegistry` / `HazardTracker` so disjoint mip-chain/slice passes
+     // (Hi-Z pyramid, Bloom, FSR2 mip downsamples) never trigger false whole-texture WFI barriers.
+-    let sub_range = if parent_desc.layout != ImageLayout::Ubwc4 as u16
+-        && view_size_bytes > 0
++    let sub_range = if view_size_bytes > 0
+         && view_size_bytes < parent_desc.gpu_addr.size_bytes
+     {
+         Some(metal_plan::HeapSubRange {

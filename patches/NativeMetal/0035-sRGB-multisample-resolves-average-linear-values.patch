@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 06:26:04 +0000
+Subject: [PATCH 35/35] sRGB multisample resolves average linear values
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/src/gmem_a740.cpp       | 3 +--
+ cpp/pm4-a740/tests/pm4_a740_test.cpp | 2 +-
+ 2 files changed, 2 insertions(+), 3 deletions(-)
+
+diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
+index 04893d0..4a98d0d 100644
+--- a/cpp/pm4-a740/src/gmem_a740.cpp
++++ b/cpp/pm4-a740/src/gmem_a740.cpp
+@@ -1320,6 +1320,7 @@ int nm_a740_gmem_color_store_uses_cp_blit(const NmRenderPassAttachmentDesc *att,
+ }
+ 
+ int nm_a740_gmem_blit_can_resolve(uint16_t pixel_format) {
++    // The event blit averages the stored values, so not sRGB (Mesa tu_clear_blit.cc, blit_can_resolve).
+     // Exact match to Mesa 85fda3b36405 tu_clear_blit.cc:5690-5722 (`blit_can_resolve`):
+     // BLIT_EVENT_STORE hardware averages <= 10-bit unsigned normalized color formats only
+     // (excludes RGBA16_FLOAT > 10b and RG8_UNORM HW quirk — those use A2D MSAA resolve).
+@@ -1327,9 +1328,7 @@ int nm_a740_gmem_blit_can_resolve(uint16_t pixel_format) {
+         case NM_FMT_A8_UNORM:
+         case NM_FMT_R8_UNORM:
+         case NM_FMT_RGBA8_UNORM:
+-        case NM_FMT_RGBA8_UNORM_SRGB:
+         case NM_FMT_BGRA8_UNORM:
+-        case NM_FMT_BGRA8_UNORM_SRGB:
+         case NM_FMT_RGB10A2_UNORM:
+         case NM_FMT_BGR10A2_UNORM:
+             return 1;
+diff --git a/cpp/pm4-a740/tests/pm4_a740_test.cpp b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+index af012b2..27d4a86 100644
+--- a/cpp/pm4-a740/tests/pm4_a740_test.cpp
++++ b/cpp/pm4-a740/tests/pm4_a740_test.cpp
+@@ -2584,7 +2584,7 @@ void test_phase3_layer5_msaa4x_resolve_and_16_viewports(const char *rd_msaa_vp16
+ 
+     // 1. Validate GMEM blit_can_resolve matches Mesa tu_clear_blit.cc:5690-5722
+     assert(nm_a740_gmem_blit_can_resolve(NM_FMT_BGRA8_UNORM) == 1);
+-    assert(nm_a740_gmem_blit_can_resolve(NM_FMT_RGBA8_UNORM_SRGB) == 1);
++    assert(nm_a740_gmem_blit_can_resolve(NM_FMT_RGBA8_UNORM_SRGB) == 0);
+     assert(nm_a740_gmem_blit_can_resolve(NM_FMT_RGB10A2_UNORM) == 1);
+     assert(nm_a740_gmem_blit_can_resolve(NM_FMT_RGBA16_FLOAT) == 0);
+     assert(nm_a740_gmem_blit_can_resolve(NM_FMT_RG8_UNORM) == 0);

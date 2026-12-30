@@ -1,0 +1,1719 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:14:26 +0000
+Subject: [PATCH 06/35] Indirect command buffers for render commands on Adreno
+ 690
+
+Commands encoded by the CPU or by a compute shader, executed with a CPU range
+or with a range that the GPU wrote. Compute commands are not supported yet.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/air-to-nir/src/air_indirect_command.inc   | 112 ++++++
+ cpp/air-to-nir/src/air_to_nir.cpp             |  44 ++-
+ cpp/air-to-nir/src/air_to_nir_cabi.cpp        |   3 +-
+ cpp/air-to-nir/src/ir3_pipeline.cpp           |  31 +-
+ cpp/pm4-a740/include/pm4_a740/ib_writer.hpp   |   5 +
+ cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h |  33 ++
+ cpp/pm4-a740/src/emitter.cpp                  | 210 ++++++++++-
+ cpp/pm4-a740/src/sysmem_3d.cpp                |  86 +++--
+ .../NMV2IndirectCommandBuffer.inc             | 352 ++++++++++++++++++
+ .../NativeAdrenoMetalV2.mm                    | 154 +++++++-
+ objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h   |   9 +
+ rust/metal-plan/src/batch_builder.rs          |   5 +
+ rust/native-metal-v2-ffi/src/lib.rs           |  66 +++-
+ schema/include/native_metal/icb_layout.h      |  54 +++
+ 14 files changed, 1091 insertions(+), 73 deletions(-)
+ create mode 100644 cpp/air-to-nir/src/air_indirect_command.inc
+ create mode 100644 objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
+ create mode 100644 schema/include/native_metal/icb_layout.h
+
+diff --git a/cpp/air-to-nir/src/air_indirect_command.inc b/cpp/air-to-nir/src/air_indirect_command.inc
+new file mode 100644
+index 0000000..4d0b542
+--- /dev/null
++++ b/cpp/air-to-nir/src/air_indirect_command.inc
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Encoding of indirect commands: patches a command's record, see native_metal/icb_layout.h.
++
++    nir_def *icb_load(nir_def *addr, uint32_t comps) {
++        struct _nir_load_global_indices idx{};
++        idx.access = static_cast<enum gl_access_qualifier>(ACCESS_NON_WRITEABLE | ACCESS_CAN_REORDER);
++        idx.align_mul = 16u;
++        return _nir_build_load_global(&b_, comps, 32, addr, idx);
++    }
++
++    void icb_store(nir_def *rec, nir_def *dword, std::initializer_list<nir_def *> v) {
++        nir_def *lanes[4];
++        uint32_t n = 0;
++        for (nir_def *d : v) lanes[n++] = as_u32(d);
++        struct _nir_store_global_indices idx{};
++        idx.write_mask = (1u << n) - 1u;
++        idx.align_mul = 4u;
++        _nir_build_store_global(&b_, nir_vec(&b_, lanes, n),
++                                nir_iadd(&b_, rec, nir_u2u64(&b_, nir_ishl_imm(&b_, dword, 2))), idx);
++    }
++    void icb_store(nir_def *rec, uint32_t dword, std::initializer_list<nir_def *> v) {
++        icb_store(rec, nir_imm_int(&b_, static_cast<int>(dword)), v);
++    }
++
++    nir_def *command_ptr_va(const PointerRef &p) {
++        nir_def *va = materialize_buffer_va(p);
++        return va ? va : effective_global_va(p);
++    }
++
++    bool lower_indirect_command(const std::string &name, const std::vector<AirVal> &args) {
++        auto unsupported = [&] {
++            return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, "unsupported AIR/LLVM intrinsic: " + name);
++        };
++        if (args.size() < 2u || !args[0].is_ptr || !args[1].ssa) return unsupported();
++        nir_def *hdr_va = effective_global_va(args[0].ptr);
++        nir_def *h0 = icb_load(hdr_va, 4), *h1 = icb_load(nir_iadd_imm(&b_, hdr_va, 16), 4);
++        nir_def *stride = nir_channel(&b_, h0, 2);
++        nir_def *rec = nir_iadd(&b_, nir_pack_64_2x32(&b_, nir_trim_vector(&b_, h0, 2)),
++                                nir_u2u64(&b_, nir_imul(&b_, as_u32(args[1].ssa), stride)));
++        auto imm = [&](uint32_t v) { return nir_imm_int(&b_, static_cast<int>(v)); };
++        auto lo = [&](nir_def *va) { return nir_unpack_64_2x32_split_x(&b_, va); };
++        auto hi = [&](nir_def *va) { return nir_unpack_64_2x32_split_y(&b_, va); };
++        auto skip_all = [&] { // CP_NOP over the rest of the record
++            nir_def *n = nir_iadd_imm(&b_, nir_ushr_imm(&b_, stride, 2), -1);
++            nir_def *odd = nir_inot(&b_, nir_bit_count(&b_, n));
++            return nir_ior(&b_, nir_ior_imm(&b_, n, 0x70100000u),
++                           nir_ishl_imm(&b_, nir_iand_imm(&b_, odd, 1), 15));
++        };
++        auto set_table = [&](nir_def *table, nir_def *count, nir_def *index, nir_def *va) {
++            nir_push_if(&b_, nir_ult(&b_, index, count));
++            icb_store(rec, nir_iadd(&b_, table, nir_ishl_imm(&b_, index, 1)), {lo(va), hi(va)});
++        };
++
++        if (name == "air.reset_render_command") {
++            icb_store(rec, 0u, {skip_all()});
++            return true;
++        }
++        if (name == "air.set_pipeline_state_render_command" && args.size() >= 3u && args[2].is_ptr) {
++            // The handle is the address of the pipeline's draw state with its length above bit 48.
++            nir_def *p = effective_global_va(args[2].ptr);
++            icb_store(rec, NM_ICB_R_PSO,
++                      {nir_ior_imm(&b_, nir_ushr_imm(&b_, hi(p), 16), NM_ICB_PSO_GROUP),
++                       lo(p), nir_iand_imm(&b_, hi(p), 0xFFFF)});
++            return true;
++        }
++        if (starts_with(name, "air.set_vertex_buffer_render_command") && args.size() >= 4u && args[2].is_ptr) {
++            nir_def *va = command_ptr_va(args[2].ptr), *index = as_u32(args.back().ssa);
++            nir_push_if(&b_, nir_ult(&b_, index, nir_channel(&b_, h1, 3)));
++            icb_store(rec, nir_iadd_imm(&b_, nir_iadd(&b_, nir_channel(&b_, h0, 3), nir_ishl_imm(&b_, index, 2)), 1),
++                      {lo(va), hi(va)});
++            nir_pop_if(&b_, nullptr);
++            set_table(nir_channel(&b_, h1, 1), nir_channel(&b_, h1, 3), index, va);
++            nir_pop_if(&b_, nullptr);
++            return true;
++        }
++        if (starts_with(name, "air.set_fragment_buffer_render_command") && args.size() >= 4u && args[2].is_ptr) {
++            nir_def *va = command_ptr_va(args[2].ptr);
++            set_table(nir_channel(&b_, h1, 2), icb_load(nir_iadd_imm(&b_, hdr_va, 32), 1), as_u32(args.back().ssa), va);
++            nir_pop_if(&b_, nullptr);
++            return true;
++        }
++        const bool indexed = starts_with(name, "air.draw_indexed_primitives_render_command");
++        if (indexed || name == "air.draw_primitives_render_command") {
++            if (args.size() < (indexed ? 8u : 7u)) return unsupported();
++            auto u = [&](size_t i) { return as_u32(args[i].ssa); };
++            nir_def *prim = u(2), *count, *instances, *base_vertex, *base_instance;
++            nir_def *hw_prim = nir_iand_imm(&b_, nir_ushr(&b_, imm(NM_ICB_PRIM_TYPES), nir_ishl_imm(&b_, prim, 2)), 15);
++            nir_def *draw = nir_channel(&b_, h1, 0);
++            if (indexed) {
++                if (!args[4].is_ptr) return unsupported();
++                const bool wide = name.size() > 3u && name.compare(name.size() - 3u, 3u, "i32") == 0;
++                nir_def *ib = command_ptr_va(args[4].ptr);
++                count = u(3), instances = u(5), base_vertex = u(6), base_instance = u(7);
++                icb_store(rec, draw, {imm(NM_ICB_DRAW_HDR7), nir_ior_imm(&b_, hw_prim, wide ? 0x900 : 0x500),
++                                      instances, count});
++                icb_store(rec, nir_iadd_imm(&b_, draw, 4), {imm(0), lo(ib), hi(ib), count});
++                icb_store(rec, NM_ICB_R_RESTART_INDEX, {imm(wide ? 0xFFFFFFFFu : 0xFFFFu)});
++            } else {
++                base_vertex = u(3), count = u(4), instances = u(5), base_instance = u(6);
++                icb_store(rec, draw, {imm(NM_ICB_DRAW_HDR3), nir_ior_imm(&b_, hw_prim, 0x180), instances, count});
++                icb_store(rec, nir_iadd_imm(&b_, draw, 4), {imm(NM_ICB_NOP(3u))});
++            }
++            icb_store(rec, NM_ICB_R_PC_CNTL, {imm(indexed ? 1u : 0u)});
++            icb_store(rec, NM_ICB_R_INDEX_OFFSET, {base_vertex});
++            icb_store(rec, NM_ICB_R_INSTANCE_OFFSET, {base_instance});
++            icb_store(rec, NM_ICB_R_VS_PARAMS, {imm(0), base_vertex, base_instance, imm(0)});
++            nir_def *empty = nir_ior(&b_, nir_ieq_imm(&b_, count, 0), nir_ieq_imm(&b_, instances, 0));
++            icb_store(rec, 0u, {nir_bcsel(&b_, empty, skip_all(), imm(NM_ICB_NOP(0u)))});
++            return true;
++        }
++        return unsupported();
++    }
+diff --git a/cpp/air-to-nir/src/air_to_nir.cpp b/cpp/air-to-nir/src/air_to_nir.cpp
+index e68c86b..3945271 100644
+--- a/cpp/air-to-nir/src/air_to_nir.cpp
++++ b/cpp/air-to-nir/src/air_to_nir.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
++#include "native_metal/icb_layout.h"
+ #include "air_to_nir_internal.hpp"
+ 
+ #include <algorithm>
+@@ -998,8 +999,26 @@ private:
+         return sOff;
+     }
+ 
++    // Compiled for indirect commands: every buffer comes from the command's own address table (icb_layout.h).
++    bool for_indirect_commands() const { return (opts_.global_addr_buffer_mask & NM_ICB_GLOBAL_ADDR_MODE) != 0u; }
++
++    PointerRef indirect_command_buffer_arg(const PointerRef &p) {
++        struct _nir_load_ubo_indices idx{};
++        idx.align_mul = 8u;
++        idx.range = 256u;
++        nir_def *pair = _nir_build_load_ubo(
++            &b_, 2, 32, make_bindless_handle(NM_ICB_DESC_SET, entry_.stage == AirStage::Fragment ? 1u : 0u),
++            nir_imm_int(&b_, static_cast<int>(p.metal_index * 8u)), idx);
++        meta_.uses_bindless = true;
++        PointerRef r = p;
++        r.kind = PtrKind::GlobalAddr;
++        r.is_constant_space = p.address_space == 2u;
++        r.global_va = nir_pack_64_2x32(&b_, pair);
++        return r;
++    }
++
+     bool can_use_direct_st6_ubo() const {
+-        if (in_static_init_ || !opts_.bindless || disable_direct_st6_ubo()) {
++        if (in_static_init_ || !opts_.bindless || disable_direct_st6_ubo() || for_indirect_commands()) {
+             return false;
+         }
+         if (entry_.stage == AirStage::Vertex) {
+@@ -1128,7 +1147,7 @@ private:
+         // Enable across all stages (VS, Binning VS, FS, CS). Normal VS and Binning VS run the exact
+         // same lower_air_to_nir pass over identical AIR, so they assign identical descriptor slots 200..231!
+         if (in_static_init_ || !opts_.bindless || !opts_.tier2_argbuf ||
+-            disable_argbuf_tp_promote()) {
++            disable_argbuf_tp_promote() || for_indirect_commands()) {
+             return false;
+         }
+         if (entry_.stage == AirStage::Fragment && !opts_.fs_desc_set_1) {
+@@ -3458,6 +3477,16 @@ private:
+                                          ? cur_mod_->types[tid].elem_type
+                                          : 0;
+                 av.ptr.byte_offset = nir_imm_int(&b_, 0);
++                if (for_indirect_commands() && arg.address_space != 3 && arg.location_index < 31u) {
++                    av.ptr = indirect_command_buffer_arg(av.ptr);
++                    if (tid < cur_mod_->types.size() && cur_mod_->types[tid].kind != TypeKind::Pointer) {
++                        const PointerRef src = av.ptr;
++                        av = AirVal{};
++                        av.type_id = tid;
++                        if (!lower_load(src, tid, arg.type_align ? arg.type_align : 4u, av)) return false;
++                    }
++                    break;
++                }
+                 const bool is_ptr_to_ptr =
+                     !is_opaque_buf_ptr &&
+                     (av.ptr.pointee_tid < cur_mod_->types.size() &&
+@@ -3634,6 +3663,10 @@ private:
+                 av.ptr.pointee_tid = (tid < cur_mod_->types.size() && cur_mod_->types[tid].kind == TypeKind::Pointer)
+                                          ? cur_mod_->types[tid].elem_type
+                                          : 0;
++                if (for_indirect_commands() && arg.location_index < 31u) {
++                    av.ptr = indirect_command_buffer_arg(av.ptr);
++                    break;
++                }
+                 av.ptr.argbuf_fields = std::make_shared<std::vector<AirArgBufField>>(arg.argbuf_fields);
+                 av.ptr.argbuf_name = arg.arg_name;
+                 av.ptr.byte_offset = nir_imm_int(&b_, 0);
+@@ -7858,6 +7891,8 @@ private:
+ 
+ #include "air_imageblock.inc"
+ 
++#include "air_indirect_command.inc"
++
+     bool lower_intrinsic_call(const std::string &name,
+                               const AirInst &inst,
+                               const std::vector<AirVal> &args,
+@@ -7895,6 +7930,11 @@ private:
+             return true;
+         }
+ 
++        if (name.size() > 15u && (name.find("_render_command") != std::string::npos ||
++                                  name.find("_compute_command") != std::string::npos)) {
++            return lower_indirect_command(name, args);
++        }
++
+         // Function constant predicates
+         if (name == "air.is_function_constant_defined") {
+             if (args.empty() || !args[0].is_ptr || args[0].ptr.kind != PtrKind::FuncConstGlobal) {
+diff --git a/cpp/air-to-nir/src/air_to_nir_cabi.cpp b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+index 93aa975..04dd0be 100644
+--- a/cpp/air-to-nir/src/air_to_nir_cabi.cpp
++++ b/cpp/air-to-nir/src/air_to_nir_cabi.cpp
+@@ -1564,7 +1564,8 @@ struct ArgBufLayoutBuilder {
+                             kind = NM_AIR_ARGBUF_TEXTURE; have_kind = true;
+                         } else if (ik == "air.sampler") {
+                             kind = NM_AIR_ARGBUF_SAMPLER; have_kind = true;
+-                        } else if (ik == "air.visible_function_table") {
++                        } else if (ik == "air.visible_function_table" || ik == "air.command_buffer" ||
++                                   ik == "air.render_pipeline_state" || ik == "air.compute_pipeline_state") {
+                             kind = NM_AIR_ARGBUF_VFT; have_kind = true;
+                         } else if (ik == "air.indirect_constant") {
+                             kind = NM_AIR_ARGBUF_CONSTANT; have_kind = true;
+diff --git a/cpp/air-to-nir/src/ir3_pipeline.cpp b/cpp/air-to-nir/src/ir3_pipeline.cpp
+index 9801105..bc182bf 100644
+--- a/cpp/air-to-nir/src/ir3_pipeline.cpp
++++ b/cpp/air-to-nir/src/ir3_pipeline.cpp
+@@ -1,4 +1,5 @@
+ // SPDX-License-Identifier: BSD-2-Clause-Patent
++#include "native_metal/icb_layout.h"
+ #include "air_to_nir_internal.hpp"
+ #include "air_to_nir/mtlb_parser.hpp"
+ 
+@@ -1384,7 +1385,7 @@ void mark_speculatable_global_const_loads(nir_shader *nir) {
+ // store_global_ir3 with split (base64, off32, .base=imm) BEFORE ir3_nir_lower_64b_global (which
+ // hardcodes offset=0 and forces software 64-bit carry propagation for every offset!).
+ // Unlocks hardware ldg/stg imm13, ldg.a/stg.a g[base + off32 + imm8], and ldg.k bulk copies.
+-bool lower_global_to_ir3_base_offset(nir_shader *nir) {
++bool lower_global_to_ir3_base_offset(nir_shader *nir, uint32_t gen) {
+     if (legacy_v34_mode()) return false;
+     static const bool s_enable = []() {
+         const char *e = std::getenv("NM_AIR_GLOBAL_IR3_ADDR");
+@@ -1564,7 +1565,11 @@ bool lower_global_to_ir3_base_offset(nir_shader *nir) {
+                         eff_base = nir_iadd_imm(&b, base64, hi);
+                     }
+                     eff_off = off32;
+-                    eff_base_imm = static_cast<int32_t>(rem);
++                    if (gen < 7u) { // .base is in elements there, and Mesa scales the offset source only
++                        eff_off = nir_iadd_imm(&b, off32, rem);
++                    } else {
++                        eff_base_imm = static_cast<int32_t>(rem);
++                    }
+                 }
+ 
+                 const uint32_t orig_align = nir_combined_align(
+@@ -11393,7 +11398,7 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+          (entry.stage == AirStage::Compute || entry.stage == AirStage::Fragment))
+             ? nir_shader_clone(nullptr, nir)
+             : nullptr;
+-    const bool initial_global_ir3_changed = lower_global_to_ir3_base_offset(nir);
++    const bool initial_global_ir3_changed = lower_global_to_ir3_base_offset(nir, compiler->gen);
+     if (!initial_global_ir3_changed && pre_global_ir3_nir) {
+         ralloc_free(pre_global_ir3_nir);
+         pre_global_ir3_nir = nullptr;
+@@ -11596,6 +11601,12 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+         return 0ULL;
+     }();
+     struct ir3_shader_options sh_opts{};
++    if ((opts.global_addr_buffer_mask & NM_ICB_GLOBAL_ADDR_MODE) != 0u && entry.stage == AirStage::Vertex) {
++        // An indirect command loads its parameters without knowing the pipeline: keep them at c4, used or not.
++        sh_opts.const_allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 = 4u;
++        sh_opts.const_allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4 = 4u;
++        sh_opts.const_allocs.max_const_offset_vec4 = 8u;
++    }
+     if ((entry.stage == AirStage::Fragment && res.meta.uses_subgroups) ||
+         (s_small_tpg_single && tpg_total >= 1ULL && tpg_total <= 64ULL)) {
+         // Force single wavesize (64) for FS subgroup shaders so nir_load_subgroup_size
+@@ -11847,7 +11858,7 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+                 mark_speculatable_global_const_loads(mid_nir);
+                 hoist_uniform_if_const_loads(mid_nir, /*aggressive=*/true, scalar_cap);
+                 mark_speculatable_global_const_loads(mid_nir);
+-                lower_global_to_ir3_base_offset(mid_nir);
++                lower_global_to_ir3_base_offset(mid_nir, compiler->gen);
+                 lower_ssbo_aligned_offset_shift(mid_nir);
+                 if (!legacy_v34_mode()) loop_iv_strength_reduce(mid_nir);
+                 mark_nonuniform_bindless_accesses(mid_nir);
+@@ -11910,7 +11921,7 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+         if (pre_hoist_nir && check_cons) {
+             hoist_uniform_if_const_loads(pre_hoist_nir, /*aggressive=*/false);
+             mark_speculatable_global_const_loads(pre_hoist_nir);
+-            lower_global_to_ir3_base_offset(pre_hoist_nir);
++            lower_global_to_ir3_base_offset(pre_hoist_nir, compiler->gen);
+             lower_ssbo_aligned_offset_shift(pre_hoist_nir);
+             if (!legacy_v34_mode()) loop_iv_strength_reduce(pre_hoist_nir);
+             mark_nonuniform_bindless_accesses(pre_hoist_nir);
+@@ -12003,7 +12014,7 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+                 mark_speculatable_global_const_loads(fb_nir);
+                 hoist_uniform_if_const_loads(fb_nir, /*aggressive=*/true);
+                 mark_speculatable_global_const_loads(fb_nir);
+-                lower_global_to_ir3_base_offset(fb_nir);
++                lower_global_to_ir3_base_offset(fb_nir, compiler->gen);
+                 lower_ssbo_aligned_offset_shift(fb_nir);
+                 if (!legacy_v34_mode()) loop_iv_strength_reduce(fb_nir);
+                 mark_nonuniform_bindless_accesses(fb_nir);
+@@ -12086,7 +12097,7 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+             mark_speculatable_global_const_loads(fb_nir);
+             hoist_uniform_if_const_loads(fb_nir, /*aggressive=*/true);
+             mark_speculatable_global_const_loads(fb_nir);
+-            lower_global_to_ir3_base_offset(fb_nir);
++            lower_global_to_ir3_base_offset(fb_nir, compiler->gen);
+             lower_ssbo_aligned_offset_shift(fb_nir);
+             if (!legacy_v34_mode()) loop_iv_strength_reduce(fb_nir);
+             mark_nonuniform_bindless_accesses(fb_nir);
+@@ -12172,7 +12183,7 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+             mark_speculatable_global_const_loads(fb_nir);
+             hoist_uniform_if_const_loads(fb_nir, /*aggressive=*/true);
+             mark_speculatable_global_const_loads(fb_nir);
+-            lower_global_to_ir3_base_offset(fb_nir);
++            lower_global_to_ir3_base_offset(fb_nir, compiler->gen);
+             lower_ssbo_aligned_offset_shift(fb_nir);
+             if (!legacy_v34_mode()) loop_iv_strength_reduce(fb_nir);
+             mark_nonuniform_bindless_accesses(fb_nir);
+@@ -12379,7 +12390,7 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+                     mark_speculatable_global_const_loads(base_nir);
+                     hoist_uniform_if_const_loads(base_nir, /*aggressive=*/true);
+                     mark_speculatable_global_const_loads(base_nir);
+-                    lower_global_to_ir3_base_offset(base_nir);
++                    lower_global_to_ir3_base_offset(base_nir, compiler->gen);
+                     lower_ssbo_aligned_offset_shift(base_nir);
+                     if (!legacy_v34_mode()) loop_iv_strength_reduce(base_nir);
+                     mark_nonuniform_bindless_accesses(base_nir);
+@@ -12551,7 +12562,7 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+                     mark_speculatable_global_const_loads(base_nir);
+                     hoist_uniform_if_const_loads(base_nir, /*aggressive=*/true);
+                     mark_speculatable_global_const_loads(base_nir);
+-                    lower_global_to_ir3_base_offset(base_nir);
++                    lower_global_to_ir3_base_offset(base_nir, compiler->gen);
+                     lower_ssbo_aligned_offset_shift(base_nir);
+                     if (!legacy_v34_mode()) loop_iv_strength_reduce(base_nir);
+                     mark_nonuniform_bindless_accesses(base_nir);
+diff --git a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+index 6e1ca6a..e6cc6c6 100644
+--- a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+@@ -1071,6 +1071,9 @@ NmEmitStatus emit_render_pipeline_state_binning_dynamic(
+ NmEmitStatus emit_viewport_scissor_state(IbWriter &writer, const NmViewportScissorPayload &pl);
+ NmEmitStatus emit_viewports_scissors_state(IbWriter &writer, const NmViewportScissorPayload *pls,
+                                            uint32_t count, uint32_t max_rt_w = 0, uint32_t max_rt_h = 0);
++// step_rate is indexed by the buffer index; 0 = per vertex.
++NmEmitStatus emit_vertex_fetch_state(IbWriter &writer, const NmVertexAttributeDesc *attrs,
++                                     uint32_t attr_count, const uint32_t *step_rate);
+ NmEmitStatus emit_vertex_input_state(IbWriter &writer, const NmVertexInputPayload &pl);
+ NmEmitStatus emit_vertex_input_buffers_only(IbWriter &writer, const NmVertexInputPayload &pl);
+ NmEmitStatus emit_depth_stencil_state(IbWriter &writer, const NmDepthStencilPayload &pl);
+@@ -1183,6 +1186,8 @@ NmEmitStatus emit_draw_indexed_primitives(IbWriter &writer, uint32_t prim_type,
+                                           bool emit_vfd_idx_off = true,
+                                           bool emit_vfd_inst_off = true,
+                                           bool emit_vs_dp = true);
++// Runs encoded indirect commands (icb_layout.h) and, unless keep_state, drops the draw states they bound.
++NmEmitStatus emit_icb_range(IbWriter &writer, uint64_t va, uint32_t dwords, bool emit_wfm, bool keep_state);
+ NmEmitStatus emit_draw_primitives_indirect(IbWriter &writer, uint32_t prim_type,
+                                            uint64_t indirect_va, uint32_t draw_count,
+                                            uint32_t stride, uint32_t vs_dp_dst_off = 0,
+diff --git a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+index f5fc9f7..6475af4 100644
+--- a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
++++ b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+@@ -7,6 +7,7 @@
+ #include <stdint.h>
+ 
+ #include "native_metal/command_batch.h"
++#include "native_metal/icb_layout.h"
+ #include "native_metal/fence_contract.h"
+ #include "native_metal/resource_contract.h"
+ 
+@@ -226,6 +227,38 @@ NmEmitStatus nm_pm4_a740_compile_pso_draw_state_binning(
+     uint32_t out_capacity_words,
+     uint32_t *out_word_count);
+ 
++/* What a pipeline needs besides its registers to be bound from an indirect command (icb_layout.h). */
++typedef struct NmIcbPipelineExtra {
++    NmFsPrefetchPayload prefetch;
++    struct NmIcbStageConsts { /* [0] vertex, [1] fragment */
++        const uint8_t *imm;
++        uint32_t imm_bytes, imm_offset_vec4;
++        uint32_t ubo_index, ubo_bytes;
++        uint64_t ubo_va;
++    } stage[2];
++    uint32_t attr_count;
++    NmVertexAttributeDesc attrs[16]; /* buffer_index is the Metal buffer index */
++    uint32_t stride[31], step_rate[31];
++    uint64_t bindless_va[2];  /* descriptors that belong to the pipeline (constexpr samplers), sets 0 and 1 */
++    uint32_t inherited_words; /* out: length without those, for a pipeline that comes from the encoder */
++} NmIcbPipelineExtra;
++/* All state of a render pipeline as one draw state segment; what the encoder owns (cull and fill mode,
++ * depth clip) is left out. */
++NmEmitStatus nm_pm4_a740_compile_icb_pipeline(
++    const NmRenderPipelinePayload *pl,
++    const NmRenderPipelineMrtExtPayload *mrt_ext,
++    const NmRenderPipelineLinkageExtPayload *link_ext,
++    const NmRenderPipelineExt2Payload *ext2,
++    NmIcbPipelineExtra *extra,
++    uint32_t *out_words, uint32_t out_capacity_words, uint32_t *out_word_count);
++/* Lays out a render record for the given table sizes and, with `words`, writes an empty one for `va`. */
++NmEmitStatus nm_pm4_a740_icb_render_record(NmIcbHeader *h, uint64_t va, uint32_t *words);
++/* Commands that run the {location, length} at range_va, for `count` commands in the buffer: `*parts` IBs of 16
++ * dwords that jump to it, and after them `*setup` dwords, to run first, that patch the jumps. Without `words` only
++ * the sizes. */
++NmEmitStatus nm_pm4_a740_icb_indirect_range(const NmIcbHeader *h, uint32_t count, uint64_t range_va, uint64_t va,
++                                            uint32_t *words, uint32_t *setup, uint32_t *parts);
++
+ /* Diagnostic counters for pre-VSC GMEM framebuffer-fetch guard telemetry (`nm04a` -> `nm04b`). */
+ typedef struct NmPm4FbGuardStats {
+     uint64_t gmem_kept;
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 2cd9212..d475fa8 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -2285,6 +2285,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+         uint64_t first_fs_va, first_fb_fs_va;
+         bool indirect, scissor, general_barrier, fb_before_barrier, has_pipe_bind, fb_overlap;
+         bool unsafe_multitile_gmem;
++        bool icb;
+         bool empty_pass_has_other_cmd;
+         bool sc_clip_ok;
+     };
+@@ -2463,6 +2464,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                 case NM_CMD_DRAW_PRIMITIVES_INDIRECT:
+                     if (!fused) f.sys_words += 32u;
+                     f.indirect = true;
++                    if (static_cast<uint32_t>(c.inline_args[2]) == NM_ICB_STRIDE) f.icb = true;
+                     goto draw_common;
+                 case NM_CMD_DRAW_INDEXED_PRIMITIVES_INDIRECT:
+                     if (!fused) f.sys_words += 38u;
+@@ -3781,6 +3783,19 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                 pstate.last_vfd_idx_valid = false;
+                 pstate.last_vfd_inst_valid = false;
+                 pstate.last_vs_dp_valid = false;
++                if (stride == NM_ICB_STRIDE) {
++                    // A range of indirect commands (icb_layout.h): it leaves other state behind than it found.
++                    rs = emit_icb_range(dst_writer, indirect_va, draw_count * (NM_ICB_STRIDE / 4u), need_wfm,
++                                        prim_type == NM_ICB_PRIM_KEEP_STATE);
++                    if (prim_type == NM_ICB_PRIM_KEEP_STATE) return rs;
++                    pstate.last_pipe_valid = pstate.last_vi_valid = pstate.last_pr_valid = false;
++                    pstate.last_pf_valid = pstate.last_dbias_valid = false;
++                    pstate.last_sds_va = 0ULL;
++                    pstate.last_sds_dwords = 0u;
++                    pstate.last_ubo_valid_mask[0] = pstate.last_ubo_valid_mask[1] = 0u;
++                    std::fill(std::begin(pstate.last_bl_valid), std::end(pstate.last_bl_valid), false);
++                    return rs;
++                }
+                 if (prof_is_armed()) pstate.dstat.draws++;
+                 return emit_draw_primitives_indirect(dst_writer, prim_type, indirect_va, draw_count, stride, dst_off, need_wfm, emit_pr);
+             }
+@@ -4462,6 +4477,8 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                     const PassFacts facts = inspect_pass(ci, hdr.command_count, false, rp.render_width, rp.render_height);
+                     const uint32_t gmem_end_ci = facts.end;
+                     uint64_t pending_fb_probe_sig = 0ULL;
++                    // Indirect commands run as IB2 and bring draw states, so the pass body has to stay in IB1.
++                    if (facts.icb && can_fallback_to_sysmem(rp)) rp.render_mode = NM_RENDER_MODE_SYSMEM;
+                     if (rp.render_mode == NM_RENDER_MODE_GMEM) {
+                         // Phase 3 Layer 2/5/7: A740 GMEM Binning & Resolve multi-tile pass (1..8 MRTs,
+                         // MSAA 2x/4x with BLIT_EVENT_STORE fast resolve OR Mesa store_cp_blit)!
+@@ -7881,7 +7898,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                         return e && e[0] != '\0' && e[0] != '0';
+                     }();
+                     const bool lrz_pass_env_ok =
+-                        !sDisableLrz && !sys_fb_raster_order && !sys_has_any_barrier && !need_msaa_gmem_clear_prepass;
++                        !sDisableLrz && !facts.icb && !sys_fb_raster_order && !sys_has_any_barrier && !need_msaa_gmem_clear_prepass;
+                     if (limits.lrz_tracker && limits.lrz_tracker->slot_bytes >= 0x2000u) {
+                         if (lrz_pass_env_ok && rp.has_depth_stencil && rp.depth_stencil.va != 0ULL) {
+                             const auto &ds = rp.depth_stencil;
+@@ -12094,4 +12111,195 @@ uint32_t nm_pm4_a740_linear_fb_adapt_take(NmPm4LinearFbProbeEntry *out_probes, u
+     st.probe_count = 0u;
+     return valid_n;
+ }
++
++NmEmitStatus nm_pm4_a740_compile_icb_pipeline(
++    const NmRenderPipelinePayload *pl,
++    const NmRenderPipelineMrtExtPayload *mrt_ext,
++    const NmRenderPipelineLinkageExtPayload *link_ext,
++    const NmRenderPipelineExt2Payload *ext2,
++    NmIcbPipelineExtra *extra,
++    uint32_t *out_words, uint32_t out_capacity_words, uint32_t *out_word_count) {
++    if (!pl || !extra || !out_words || !out_word_count || extra->attr_count > 16u) {
++        return NM_EMIT_ERR_INVALID_ARGUMENT;
++    }
++    using namespace nm::pm4;
++    IbLimits lim{};
++    lim.max_segments = 1;
++    lim.emit_ib1_preamble = false;
++    lim.max_dwords_per_ib = out_capacity_words;
++    IbWriter w(lim);
++    NmEmitStatus st = w.ensure_budget(out_capacity_words - 16u, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS);
++    if (st == NM_EMIT_OK) st = emit_render_pipeline_state(w, *pl, mrt_ext, link_ext, ext2);
++    const size_t state_words = w.word_count();
++    if (st == NM_EMIT_OK) st = emit_fs_prefetch_state(w, extra->prefetch);
++    for (uint32_t s = 0; s < 2u && st == NM_EMIT_OK; ++s) {
++        const auto &c = extra->stage[s];
++        const uint32_t stage = s ? 4u : 0u;
++        st = emit_graphics_constants(w, stage, c.imm_offset_vec4, c.imm, c.imm_bytes);
++        if (st == NM_EMIT_OK && c.ubo_bytes) st = emit_shader_ubo_state(w, stage, c.ubo_index, c.ubo_va, c.ubo_bytes);
++    }
++    if (st == NM_EMIT_OK && extra->attr_count) {
++        // The fetch slots are the Metal buffer indices: whoever encodes a buffer does not know the pipeline.
++        uint32_t used = 0;
++        for (uint32_t i = 0; i < extra->attr_count; ++i) {
++            const uint32_t slot = extra->attrs[i].buffer_index;
++            if (slot >= 31u) return NM_EMIT_ERR_INVALID_ARGUMENT;
++            used |= 1u << slot;
++        }
++        st = emit_vertex_fetch_state(w, extra->attrs, extra->attr_count, extra->step_rate);
++        for (uint32_t s = 0; s < 31u && st == NM_EMIT_OK; ++s) {
++            if (used & (1u << s)) st = w.emit_reg32(A6XX_VFD_VERTEX_BUFFER_STRIDE(s, .dword = extra->stride[s]));
++        }
++    }
++    extra->inherited_words = w.word_count();
++    for (uint32_t set = 0; set < 2u && st == NM_EMIT_OK; ++set) {
++        if (extra->bindless_va[set]) st = emit_graphics_bindless(w, set, extra->bindless_va[set]);
++    }
++    if (st != NM_EMIT_OK) return st;
++    SegmentedBatch batch{};
++    st = w.finish(batch);
++    if (st != NM_EMIT_OK) return st;
++    if (batch.words.size() > out_capacity_words) return NM_EMIT_ERR_OUT_OF_CAPACITY;
++    const uint32_t encoder_regs[] = {
++        GRAS_SU_CNTL(A7XX, .dword = 0).reg, GRAS_CL_CNTL(A7XX, .dword = 0).reg,
++        VPC_RAST_CNTL(A7XX, .dword = 0).reg, PC_DGEN_RAST_CNTL(A7XX, .dword = 0).reg,
++    };
++    for (size_t i = 0; i < state_words && i < batch.words.size();) {
++        const uint32_t hdr = batch.words[i];
++        for (uint32_t r : encoder_regs) {
++            if (hdr == pm4_pkt4_hdr(static_cast<uint16_t>(r), 1u)) batch.words[i] = NM_ICB_NOP(1u);
++        }
++        i += 1u + ((hdr >> 28) == 4u ? (hdr & 0x7Fu) : (hdr & 0x3FFFu));
++    }
++    *out_word_count = static_cast<uint32_t>(batch.words.size());
++    std::memcpy(out_words, batch.words.data(), batch.words.size() * 4u);
++    return NM_EMIT_OK;
++}
++
++NmEmitStatus nm_pm4_a740_icb_render_record(NmIcbHeader *h, uint64_t va, uint32_t *words) {
++    if (!h || h->vs_count > 31u || h->fs_count > 31u) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    const uint32_t tables = h->vs_count + h->fs_count;
++    h->vfd_off = NM_ICB_R_VFD;
++    h->draw_off = NM_ICB_R_VFD + 4u * h->vs_count;
++    const uint32_t skip = h->draw_off + 8u;
++    const uint32_t desc = (skip + 1u + 15u) & ~15u;
++    h->vs_table_off = desc + (tables ? 32u : 0u);
++    h->fs_table_off = h->vs_table_off + ((2u * h->vs_count + 3u) & ~3u); // descriptors take 16 byte steps
++    // A power of two, so that the CP can turn a range the GPU wrote into bytes.
++    const uint32_t total = std::bit_ceil(h->fs_table_off + 2u * h->fs_count);
++    h->stride = total * 4u;
++    if (!words) return NM_EMIT_OK;
++
++    using namespace nm::pm4;
++    static_assert(NM_ICB_DRAW_HDR3 >> 16 == (0x7000u | CP_DRAW_INDX_OFFSET));
++    std::memset(words, 0, h->stride);
++    uint32_t n = 0;
++    auto pkt7 = [&](uint8_t op, uint32_t cnt) { words[n++] = pm4_pkt7_hdr(op, static_cast<uint16_t>(cnt)); };
++    auto reg = [&](struct fd_reg_pair r) {
++        words[n++] = pm4_pkt4_hdr(static_cast<uint16_t>(r.reg), 1u);
++        words[n++] = static_cast<uint32_t>(r.value);
++    };
++    auto group = [&](uint32_t id, uint32_t count, uint64_t at) {
++        words[n++] = static_cast<uint32_t>(CP_SET_DRAW_STATE__0(0, .count = count, .dirty = true,
++            .binning = true, .gmem = true, .sysmem = true, .group_id = id).value);
++        words[n++] = static_cast<uint32_t>(at);
++        words[n++] = static_cast<uint32_t>(at >> 32);
++    };
++    words[n++] = NM_ICB_NOP(total - 1u);
++    // The parameters are constants, and binding a pipeline drops those: they load in a later group.
++    const uint64_t params = va + 4ull * (NM_ICB_R_VS_PARAMS - 4u);
++    pkt7(CP_SET_DRAW_STATE, 6u);
++    group(1u, 8u, params); // stands in for the pipeline while the command inherits it
++    group(1u, 8u, params);
++    if (tables) {
++        const auto bl = __SP_GFX_BINDLESS_BASE_DESCRIPTOR<A7XX>(
++            NM_ICB_DESC_SET, {.desc_size = BINDLESS_DESCRIPTOR_64B, .qword = va + 4ull * desc});
++        words[n++] = pm4_pkt4_hdr(static_cast<uint16_t>(bl.reg), 2u);
++        words[n++] = static_cast<uint32_t>(bl.value);
++        words[n++] = static_cast<uint32_t>(bl.value >> 32);
++        words[n++] = pm4_pkt4_hdr(static_cast<uint16_t>(REG_A6XX_HLSQ_BINDLESS_BASE(NM_ICB_DESC_SET)), 2u);
++        words[n++] = static_cast<uint32_t>(bl.value);
++        words[n++] = static_cast<uint32_t>(bl.value >> 32);
++        reg(SP_UPDATE_CNTL(A7XX, .gfx_bindless = 1u << NM_ICB_DESC_SET));
++    } else {
++        pkt7(CP_NOP, 7u);
++        n += 7u;
++    }
++    reg(PC_RESTART_INDEX(A7XX, .pc_restart_index = 0xFFFFFFFFu));
++    reg(PC_CNTL(A7XX, .primitive_restart = true));
++    reg(A6XX_VFD_INDEX_OFFSET(.dword = 0u));
++    reg(A6XX_VFD_INSTANCE_START_OFFSET(.dword = 0u));
++    words[n++] = NM_ICB_NOP(8u);
++    if (n != NM_ICB_R_VS_PARAMS - 4u) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    pkt7(CP_LOAD_STATE6_GEOM, 7u);
++    words[n++] = static_cast<uint32_t>(CP_LOAD_STATE6_0(.dst_off = 4u, .state_type = ST6_CONSTANTS,
++        .state_src = SS6_DIRECT, .state_block = SB6_VS_SHADER, .num_unit = 1).value);
++    n = NM_ICB_R_VFD;
++    for (uint32_t i = 0; i < h->vs_count; ++i) {
++        words[n] = pm4_pkt4_hdr(static_cast<uint16_t>(REG_A6XX_VFD_VERTEX_BUFFER_BASE(i)), 3u);
++        words[n + 3u] = 0x7FFFFFFFu;
++        n += 4u;
++    }
++    words[skip] = NM_ICB_NOP(total - skip - 1u);
++    if (!tables) return NM_EMIT_OK;
++    NmEmitStatus st = nm_a740_pack_ubo_descriptor(va + 4ull * h->vs_table_off, 256u, words + desc);
++    if (st == NM_EMIT_OK) st = nm_a740_pack_ubo_descriptor(va + 4ull * h->fs_table_off, 256u, words + desc + 16u);
++    return st;
++}
++
++NmEmitStatus nm_pm4_a740_icb_indirect_range(const NmIcbHeader *h, uint32_t count, uint64_t range_va, uint64_t va,
++                                            uint32_t *words, uint32_t *setup, uint32_t *parts) {
++    using namespace nm::pm4;
++    constexpr uint32_t kPartBytes = 1u << 21, kPartSetup = 46u; // an IB holds less than 4 MiB
++    if (!h || !setup || !parts || count == 0u || h->stride > kPartBytes) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    const uint32_t shift = static_cast<uint32_t>(std::countr_zero(h->stride)), part = kPartBytes >> shift;
++    *parts = (count + part - 1u) / part;
++    const uint32_t start = 16u * *parts;
++    // The CP fetches the IB that follows while it still runs this one: keep the jumps out of its queue (2048 dwords).
++    *setup = ((*parts * kPartSetup + 3u + 15u) & ~15u) + 2048u;
++    if (!words) return NM_EMIT_OK;
++    // The CP adds to the low half of the address only.
++    if (static_cast<uint64_t>(h->records_lo) + static_cast<uint64_t>(count) * h->stride > (1ULL << 32)) {
++        return NM_EMIT_ERR_INVALID_ARGUMENT;
++    }
++    uint32_t n = start;
++    auto put = [&](std::initializer_list<uint32_t> v) { for (uint32_t x : v) words[n++] = x; };
++    auto pkt = [&](uint8_t op, std::initializer_list<uint32_t> v) {
++        words[n++] = pm4_pkt7_hdr(op, static_cast<uint16_t>(v.size()));
++        put(v);
++    };
++    auto lo = [](uint64_t a) { return static_cast<uint32_t>(a); };
++    auto hi = [](uint64_t a) { return static_cast<uint32_t>(a >> 32); };
++    const uint32_t scratch = REG_A6XX_CP_SCRATCH(4);
++    const uint64_t length_va = range_va + 4u;
++    // *out = (*in << rotate) + add
++    auto scale = [&](uint64_t in, uint32_t rotate, uint32_t add, uint64_t out) {
++        pkt(CP_MEM_TO_REG, {scratch, lo(in), hi(in)});
++        pkt(CP_REG_RMW, {scratch | (rotate << 24) | (1u << 29), 0xFFFFFFFFu, add});
++        pkt(CP_REG_TO_MEM, {scratch, lo(out), hi(out)});
++    };
++    for (uint32_t i = 0; i < *parts; ++i) {
++        const uint32_t jump = 16u * i;
++        const uint64_t at = va + 4ull * (jump + 13u), size = va + 4ull * (jump + 15u), one = va + 4ull * jump;
++        const uint32_t first = part * i;
++        scale(range_va, shift, h->records_lo + first * h->stride, at);
++        pkt(CP_MEM_WRITE, {lo(size), hi(size), kPartBytes / 4u});
++        // If the range ends in this part, the rest of it; if it ended before, nothing.
++        pkt(CP_COND_EXEC, {lo(one), hi(one), lo(length_va), hi(length_va), first + part - 1u, 12u});
++        scale(length_va, shift - 2u, 0u - ((first * h->stride) >> 2), size);
++        pkt(CP_COND_EXEC, {lo(one), hi(one), lo(length_va), hi(length_va), first, 4u});
++        pkt(CP_MEM_WRITE, {lo(size), hi(size), 0u});
++    }
++    if (n - start != *parts * kPartSetup) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    put({pm4_pkt7_hdr(CP_WAIT_MEM_WRITES, 0), pm4_pkt7_hdr(CP_WAIT_FOR_ME, 0)});
++    words[n] = NM_ICB_NOP(start + *setup - n - 1u);
++    for (uint32_t i = 0; i < *parts; ++i) {
++        n = 16u * i;
++        const uint64_t size = va + 4ull * (n + 15u);
++        pkt(CP_NOP, {0u, 0u, 0u, 0u});
++        pkt(CP_COND_EXEC, {lo(size), hi(size), lo(size), hi(size), 0x7FFFFFFFu, 4u});
++        pkt(CP_INDIRECT_BUFFER_CHAIN, {0u, h->records_hi, 0u});
++    }
++    return NM_EMIT_OK;
++}
+ } // extern "C"
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index e15274f..908433b 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -3955,17 +3955,8 @@ NmEmitStatus emit_viewport_scissor_state(IbWriter &writer, const NmViewportSciss
+     return emit_viewports_scissors_state(writer, &pl, 1u);
+ }
+ 
+-NmEmitStatus emit_vertex_input_state(IbWriter &writer, const NmVertexInputPayload &pl) {
+-    if (pl.binding_count > 16 || pl.attr_count > 16) {
+-        return NM_EMIT_ERR_INVALID_ARGUMENT;
+-    }
+-    // Validate all bindings and attributes before emitting any PM4 words.
+-    for (uint32_t i = 0; i < pl.binding_count; ++i) {
+-        const auto &b = pl.bindings[i];
+-        if (b.va == 0 || b.size_bytes == 0 || b.size_bytes > UINT32_MAX) {
+-            return NM_EMIT_ERR_INVALID_ARGUMENT;
+-        }
+-    }
++NmEmitStatus emit_vertex_fetch_state(IbWriter &writer, const NmVertexAttributeDesc *attrs_in,
++                                     uint32_t attr_count, const uint32_t *step_rate_in) {
+     struct ResolvedAttr {
+         uint32_t instr_reg;
+         uint32_t instr_val;
+@@ -3973,11 +3964,11 @@ NmEmitStatus emit_vertex_input_state(IbWriter &writer, const NmVertexInputPayloa
+         uint32_t dest_reg;
+         uint32_t dest_val;
+     } attrs[16]{};
+-    for (uint32_t i = 0; i < pl.attr_count; ++i) {
+-        const auto &a = pl.attrs[i];
++    for (uint32_t i = 0; i < attr_count; ++i) {
++        const auto &a = attrs_in[i];
+         const uint32_t dst_reg = a.dst_regid & 0xFFu;
+         const uint32_t shader_wrmask = (a.dst_regid >> 8u) & 0xFu;
+-        if (a.buffer_index >= pl.binding_count || a.offset > 0xFFFu || (a.dst_regid & ~0xFFFu) != 0u) {
++        if (a.buffer_index >= 32u || a.offset > 0xFFFu || (a.dst_regid & ~0xFFFu) != 0u) {
+             return NM_EMIT_ERR_INVALID_ARGUMENT;
+         }
+         bool is_float = true;
+@@ -3987,7 +3978,7 @@ NmEmitStatus emit_vertex_input_state(IbWriter &writer, const NmVertexInputPayloa
+         if (hw_vfmt == FMT6_NONE) {
+             return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
+         }
+-        const uint32_t step_rate = pl.bindings[a.buffer_index].step_function; // 0 = per vertex
++        const uint32_t step_rate = step_rate_in[a.buffer_index]; // 0 = per vertex
+         // Golden A740 Turnip sets VFD_FETCH_INSTR.UNK30 = 1 on 2,378/2,378 (100%) fetches
+         // (Mesa tu_pipeline.cc:1985) and emits all VFD regs via PKT4 (never CRB).
+         const auto finstr = A6XX_VFD_FETCH_INSTR_INSTR(
+@@ -4020,10 +4011,47 @@ NmEmitStatus emit_vertex_input_state(IbWriter &writer, const NmVertexInputPayloa
+         };
+     }
+ 
+-    const auto vfd0 = A6XX_VFD_CNTL_0(.fetch_cnt = pl.attr_count, .decode_cnt = pl.attr_count);
++    const auto vfd0 = A6XX_VFD_CNTL_0(.fetch_cnt = attr_count, .decode_cnt = attr_count);
+     NmEmitStatus st = writer.emit_reg32(vfd0);
+     if (st != NM_EMIT_OK) return st;
+ 
++    // All VFD_FETCH_INSTR(i) regs are contiguous at REG_A6XX_VFD_FETCH_INSTR_INSTR(0) + 2*i
++    // (INSTR, STEP_RATE). Coalesce into one PKT4 (max 32 dwords < 127 PKT4 limit).
++    if (attr_count > 0) {
++        uint32_t fi_all[16 * 2];
++        uint32_t dest_vals[16];
++        for (uint32_t i = 0; i < attr_count; ++i) {
++            fi_all[i * 2u + 0u] = attrs[i].instr_val;
++            fi_all[i * 2u + 1u] = attrs[i].step_val;
++            dest_vals[i] = attrs[i].dest_val;
++        }
++        st = writer.emit_pkt4(attrs[0].instr_reg, fi_all, attr_count * 2u);
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_pkt4(attrs[0].dest_reg, dest_vals, attr_count);
++        if (st != NM_EMIT_OK) return st;
++    }
++    return NM_EMIT_OK;
++}
++
++NmEmitStatus emit_vertex_input_state(IbWriter &writer, const NmVertexInputPayload &pl) {
++    if (pl.binding_count > 16 || pl.attr_count > 16) {
++        return NM_EMIT_ERR_INVALID_ARGUMENT;
++    }
++    // Validate all bindings and attributes before emitting any PM4 words.
++    for (uint32_t i = 0; i < pl.binding_count; ++i) {
++        const auto &b = pl.bindings[i];
++        if (b.va == 0 || b.size_bytes == 0 || b.size_bytes > UINT32_MAX) {
++            return NM_EMIT_ERR_INVALID_ARGUMENT;
++        }
++    }
++    uint32_t step_rate[16]{};
++    for (uint32_t i = 0; i < pl.binding_count; ++i) step_rate[i] = pl.bindings[i].step_function;
++    for (uint32_t i = 0; i < pl.attr_count; ++i) {
++        if (pl.attrs[i].buffer_index >= pl.binding_count) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    }
++    NmEmitStatus st = emit_vertex_fetch_state(writer, pl.attrs, pl.attr_count, step_rate);
++    if (st != NM_EMIT_OK) return st;
++
+     // All VFD_VERTEX_BUFFER(i) regs are contiguous at REG_A6XX_VFD_VERTEX_BUFFER_BASE(0) + 4*i
+     // (BASE_LO, BASE_HI, SIZE, STRIDE). Coalesce into one PKT4 (max 64 dwords < 127 PKT4 limit).
+     if (pl.binding_count > 0) {
+@@ -4042,21 +4070,6 @@ NmEmitStatus emit_vertex_input_state(IbWriter &writer, const NmVertexInputPayloa
+         if (st != NM_EMIT_OK) return st;
+     }
+ 
+-    // All VFD_FETCH_INSTR(i) regs are contiguous at REG_A6XX_VFD_FETCH_INSTR_INSTR(0) + 2*i
+-    // (INSTR, STEP_RATE). Coalesce into one PKT4 (max 32 dwords < 127 PKT4 limit).
+-    if (pl.attr_count > 0) {
+-        uint32_t fi_all[16 * 2];
+-        uint32_t dest_vals[16];
+-        for (uint32_t i = 0; i < pl.attr_count; ++i) {
+-            fi_all[i * 2u + 0u] = attrs[i].instr_val;
+-            fi_all[i * 2u + 1u] = attrs[i].step_val;
+-            dest_vals[i] = attrs[i].dest_val;
+-        }
+-        st = writer.emit_pkt4(attrs[0].instr_reg, fi_all, pl.attr_count * 2u);
+-        if (st != NM_EMIT_OK) return st;
+-        st = writer.emit_pkt4(attrs[0].dest_reg, dest_vals, pl.attr_count);
+-        if (st != NM_EMIT_OK) return st;
+-    }
+     return NM_EMIT_OK;
+ }
+ 
+@@ -5094,6 +5107,17 @@ NmEmitStatus emit_draw_indexed_primitives(IbWriter &writer, uint32_t prim_type,
+     return writer.emit_pkt7(CP_DRAW_INDX_OFFSET, pkt, 7);
+ }
+ 
++NmEmitStatus emit_icb_range(IbWriter &writer, uint64_t va, uint32_t dwords, bool emit_wfm, bool keep_state) {
++    if (va == 0 || (va & 63u) != 0u || dwords == 0u || dwords > 0xFFFFFu) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    NmEmitStatus st = NM_EMIT_OK;
++    if (emit_wfm) st = writer.emit_pkt7(CP_WAIT_FOR_ME, nullptr, 0);
++    writer.reset_sysmem_mrt_dirty_mask();
++    writer.invalidate_sysmem_fast_chain();
++    const uint32_t ib[3] = {static_cast<uint32_t>(va), static_cast<uint32_t>(va >> 32), dwords};
++    if (st == NM_EMIT_OK) st = writer.emit_pkt7(CP_INDIRECT_BUFFER, ib, 3);
++    return st == NM_EMIT_OK && !keep_state ? writer.emit_disable_all_draw_states() : st;
++}
++
+ // Phase 3 Layer 6: Adreno 740 non-indexed indirect draw via CP_DRAW_INDIRECT_MULTI
+ // (INDIRECT_OP_NORMAL), matching Mesa 85fda3b36405 tu_cmd_buffer.cc:9257-9264 & fd6_draw.cc:178.
+ // Consumes standard 16B MTLDrawPrimitivesIndirectArguments {vertexCount, instanceCount, vertexStart, baseInstance}.
+diff --git a/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc b/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
+new file mode 100644
+index 0000000..fdc3b77
+--- /dev/null
++++ b/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
+@@ -0,0 +1,352 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++// Indirect command buffers: records of ready PM4 in GPU memory, see native_metal/icb_layout.h.
++
++static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
++    return [obj isKindOfClass:[NMV2IndirectCommandBuffer class]] ? (NMV2IndirectCommandBuffer *)obj : nil;
++}
++
++@interface NMV2IndirectRenderCommand : NSObject <MTLIndirectRenderCommand> {
++@public
++    NMV2IndirectCommandBuffer *_icb;
++    uint32_t *_rec;
++}
++@end
++
++@implementation NMV2IndirectCommandBuffer
+++ (const char *)nmV2ReferenceIOGPUClassName { return "IOGPUMetalIndirectCommandBuffer"; }
++- (id<MTLDevice>)device { return _device; }
++- (MTLCPUCacheMode)cpuCacheMode { return MTLCPUCacheModeDefaultCache; }
++- (MTLStorageMode)storageMode { return (MTLStorageMode)((_options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift); }
++- (MTLHazardTrackingMode)hazardTrackingMode { return MTLHazardTrackingModeTracked; }
++- (MTLResourceOptions)resourceOptions { return _options; }
++- (NSUInteger)allocatedSize { return _buf.allocatedSize; }
++- (NSUInteger)size { return _count; }
++- (id<MTLHeap>)heap { return nil; }
++- (NSUInteger)heapOffset { return 0; }
++- (BOOL)isAliasable { return NO; }
++- (void)makeAliasable {}
++- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state { (void)state; return MTLPurgeableStateNonVolatile; }
++- (kern_return_t)setOwnerWithIdentity:(task_id_token_t)token { (void)token; return KERN_SUCCESS; }
++- (MTLResourceID)gpuResourceID { return MTLResourceID{_buf->_res.gpu_va}; }
++
++- (NmIcbHeader *)_header { return (NmIcbHeader *)[_buf contents]; }
++- (uint32_t *)_record:(NSUInteger)i {
++    return (uint32_t *)((uint8_t *)[_buf contents] + sizeof(NmIcbHeader) + i * (NSUInteger)_stride);
++}
++
+++ (instancetype)_withDevice:(NMV2DeviceMethods *)dev
++                 descriptor:(MTLIndirectCommandBufferDescriptor *)d
++                      count:(NSUInteger)count
++                    options:(MTLResourceOptions)options {
++    const MTLIndirectCommandType draws = MTLIndirectCommandTypeDraw | MTLIndirectCommandTypeDrawIndexed;
++    if (!d || count == 0 || (d.commandTypes & ~draws) != 0) return nil;
++    NmIcbHeader h{};
++    if (!d.inheritBuffers) {
++        h.vs_count = (uint32_t)MIN(d.maxVertexBufferBindCount, 31u);
++        h.fs_count = (uint32_t)MIN(d.maxFragmentBufferBindCount, 31u);
++    }
++    if (nm_pm4_a740_icb_render_record(&h, 0ULL, nullptr) != NM_EMIT_OK) return nil;
++    NMV2IndirectCommandBuffer *c = [[NMV2IndirectCommandBuffer alloc] init];
++    c->_device = (id<MTLDevice>)dev;
++    c->_options = options;
++    c->_count = count;
++    c->_stride = h.stride;
++    c->_inheritBuffers = d.inheritBuffers;
++    c->_inheritPipeline = d.inheritPipelineState;
++    c->_pipelines = [NSMutableSet set];
++    c->_buf = nm_v2_as_buffer([(id<MTLDevice>)dev newBufferWithLength:sizeof(h) + count * h.stride
++                                                              options:MTLResourceStorageModeShared]);
++    if (!c->_buf || ![c->_buf contents]) return nil;
++    const uint64_t va = c->_buf->_res.gpu_va + sizeof(h);
++    h.records_lo = (uint32_t)va;
++    h.records_hi = (uint32_t)(va >> 32);
++    *[c _header] = h;
++    for (NSUInteger i = 0; i < count; ++i) {
++        if (nm_pm4_a740_icb_render_record(&h, va + i * c->_stride, [c _record:i]) != NM_EMIT_OK) return nil;
++    }
++    return c;
++}
++
++- (void)resetWithRange:(NSRange)range {
++    if (range.location > _count || range.length > _count - range.location) return;
++    for (NSUInteger i = 0; i < range.length; ++i) [self _record:range.location + i][0] = NM_ICB_NOP(_stride / 4u - 1u);
++}
++
++- (id<MTLIndirectRenderCommand>)indirectRenderCommandAtIndex:(NSUInteger)index {
++    if (index >= _count) return nil;
++    NMV2IndirectRenderCommand *r = [[NMV2IndirectRenderCommand alloc] init];
++    r->_icb = self;
++    r->_rec = [self _record:index];
++    return r;
++}
++- (id<MTLIndirectComputeCommand>)indirectComputeCommandAtIndex:(NSUInteger)index { (void)index; return nil; }
++@end
++
++@implementation NMV2IndirectRenderCommand
++static void nm_v2_icb_set_vertex_buffer(const NmIcbHeader *h, uint32_t *rec, NSUInteger i, uint64_t va) {
++    if (i >= h->vs_count) return;
++    uint32_t *vfd = rec + h->vfd_off + 4u * i, *entry = rec + h->vs_table_off + 2u * i;
++    vfd[1] = entry[0] = (uint32_t)va;
++    vfd[2] = entry[1] = (uint32_t)(va >> 32);
++}
++static void nm_v2_icb_set_fragment_buffer(const NmIcbHeader *h, uint32_t *rec, NSUInteger i, uint64_t va) {
++    if (i >= h->fs_count) return;
++    uint32_t *entry = rec + h->fs_table_off + 2u * i;
++    entry[0] = (uint32_t)va;
++    entry[1] = (uint32_t)(va >> 32);
++}
++static uint64_t nm_v2_icb_buffer_va(id<MTLBuffer> buffer, NSUInteger offset) {
++    NMV2Buffer *b = nm_v2_as_buffer(buffer);
++    return b ? b->_res.gpu_va + offset : 0ULL;
++}
++static void nm_v2_icb_set_pipeline(uint32_t *rec, uint64_t handle) {
++    rec[NM_ICB_R_PSO] = (uint32_t)(handle >> 48) | NM_ICB_PSO_GROUP;
++    rec[NM_ICB_R_PSO + 1] = (uint32_t)handle;
++    rec[NM_ICB_R_PSO + 2] = (uint32_t)(handle >> 32) & 0xFFFFu;
++}
++
++- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipelineState {
++    NMV2RenderPipelineState *p = nm_v2_as_render_pso(pipelineState);
++    if (!p || !p->_icbPso) return;
++    nm_v2_icb_set_pipeline(_rec, p->_icbPso->_icbHandle);
++    NMV2_LOCK_RAW(_icb->_lock) { [_icb->_pipelines addObject:p->_icbPso]; }
++}
++- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
++    nm_v2_icb_set_vertex_buffer([_icb _header], _rec, index, nm_v2_icb_buffer_va(buffer, offset));
++}
++- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index {
++    (void)stride;
++    [self setVertexBuffer:buffer offset:offset atIndex:index];
++}
++- (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
++    nm_v2_icb_set_fragment_buffer([_icb _header], _rec, index, nm_v2_icb_buffer_va(buffer, offset));
++}
++
++- (void)_draw:(MTLPrimitiveType)prim
++         flags:(uint32_t)flags
++         count:(NSUInteger)count
++     instances:(NSUInteger)instances
++    baseVertex:(NSInteger)baseVertex
++  baseInstance:(NSUInteger)baseInstance
++       indices:(uint64_t)indices {
++    uint32_t *d = _rec + [_icb _header]->draw_off;
++    d[1] = ((NM_ICB_PRIM_TYPES >> (4u * ((uint32_t)prim & 7u))) & 15u) | flags;
++    d[2] = (uint32_t)instances;
++    d[3] = (uint32_t)count;
++    if (indices) {
++        d[0] = NM_ICB_DRAW_HDR7;
++        d[4] = 0u;
++        d[5] = (uint32_t)indices;
++        d[6] = (uint32_t)(indices >> 32);
++        d[7] = (uint32_t)count;
++    } else {
++        d[0] = NM_ICB_DRAW_HDR3;
++        d[4] = NM_ICB_NOP(3u);
++    }
++    _rec[NM_ICB_R_PC_CNTL] = indices ? 1u : 0u;
++    _rec[NM_ICB_R_INDEX_OFFSET] = _rec[NM_ICB_R_VS_PARAMS + 1] = (uint32_t)baseVertex;
++    _rec[NM_ICB_R_INSTANCE_OFFSET] = _rec[NM_ICB_R_VS_PARAMS + 2] = (uint32_t)baseInstance;
++    _rec[0] = (count && instances) ? NM_ICB_NOP(0u) : NM_ICB_NOP(_icb->_stride / 4u - 1u);
++}
++- (void)drawPrimitives:(MTLPrimitiveType)primitiveType
++           vertexStart:(NSUInteger)vertexStart
++           vertexCount:(NSUInteger)vertexCount
++         instanceCount:(NSUInteger)instanceCount
++          baseInstance:(NSUInteger)baseInstance {
++    [self _draw:primitiveType flags:0x180u count:vertexCount instances:instanceCount
++     baseVertex:(NSInteger)vertexStart baseInstance:baseInstance indices:0ULL];
++}
++- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType
++                   indexCount:(NSUInteger)indexCount
++                    indexType:(MTLIndexType)indexType
++                  indexBuffer:(id<MTLBuffer>)indexBuffer
++            indexBufferOffset:(NSUInteger)indexBufferOffset
++                instanceCount:(NSUInteger)instanceCount
++                   baseVertex:(NSInteger)baseVertex
++                 baseInstance:(NSUInteger)baseInstance {
++    const uint64_t va = nm_v2_icb_buffer_va(indexBuffer, indexBufferOffset);
++    if (!va) return;
++    const BOOL wide = indexType == MTLIndexTypeUInt32;
++    _rec[NM_ICB_R_RESTART_INDEX] = wide ? 0xFFFFFFFFu : 0xFFFFu;
++    [self _draw:primitiveType flags:wide ? 0x900u : 0x500u count:indexCount instances:instanceCount
++     baseVertex:baseVertex baseInstance:baseInstance indices:va];
++}
++- (void)setBarrier {}
++- (void)clearBarrier {}
++- (void)reset { _rec[0] = NM_ICB_NOP(_icb->_stride / 4u - 1u); }
++@end
++
++@implementation NMV2RenderCommandEncoder (IndirectCommands)
++// Nothing the emitter or this encoder tracks survives a range of indirect commands, or a change of `_pipeline`
++// behind the setters' back.
++- (void)_forgetEmittedState {
++    _pipelineStateDirty = _viewportScissorDirty = _depthBiasDirty = _depthStencilDirty = _blendColorDirty = YES;
++    _vertexBuffersDirty = _vsBindlessDirty = _fsBindlessDirty = YES;
++    _hasEmittedVsBindless = _hasEmittedFsBindless = _tier2HeapsBound = NO;
++    _vsDirtyBufMask = _vsDirectUboDirtyBufMask = _vsDirtyVbSlotMask = ~0u;
++    _fsDirtyBufMask = _fsDirectUboDirtyBufMask = ~0u;
++}
++
++- (BOOL)_runRecordsIn:(const NmV2ResourceInfo &)res offset:(uint64_t)offset bytes:(uint64_t)bytes prim:(uint32_t)prim {
++    const uint64_t maxBytes = 1ULL << 21;
++    for (uint64_t at = 0; at < bytes; at += maxBytes) {
++        const int32_t rc = nm_v2_batch_draw_primitives_indirect(
++            _cmdBuf->_batch, prim, res.token_id, res.token_generation, res.token_kind, res.token_flags,
++            offset + at, (uint32_t)(MIN(bytes - at, maxBytes) / NM_ICB_STRIDE), NM_ICB_STRIDE);
++        if (rc != NM_V2_OK) {
++            [self _recordError:rc message:@"indirect commands failed"];
++            return NO;
++        }
++    }
++    return YES;
++}
++
++// What the commands inherit goes in as one more record in front of them: its draw is left out.
++- (BOOL)_runInheritedState:(NMV2IndirectCommandBuffer *)c pipeline:(NMV2RenderPipelineState *)p {
++    NmIcbHeader h{};
++    h.vs_count = h.fs_count = c->_inheritBuffers ? 31u : 0u;
++    if (nm_pm4_a740_icb_render_record(&h, 0ULL, nullptr) != NM_EMIT_OK) return NO;
++    NMV2TransientBO *bo = nm_v2_alloc_pooled_staging_bo_state(nm_v2_cb_device_state(_cmdBuf), nullptr, 0, h.stride, NO);
++    if (!bo || !bo->_res.cpu_ptr) {
++        [self _recordError:NM_V2_ERR_BACKEND message:@"indirect command state allocation failed"];
++        return NO;
++    }
++    nm_v2_cb_retain_fast(_cmdBuf, bo);
++    uint32_t *rec = (uint32_t *)bo->_res.cpu_ptr;
++    if (nm_pm4_a740_icb_render_record(&h, bo->_res.gpu_va, rec) != NM_EMIT_OK) return NO;
++    auto lease = [&](const NmV2ResourceInfo &r) {
++        nm_v2_batch_use_resource(_cmdBuf->_batch, r.token_id, r.token_generation, r.token_kind, r.token_flags, 0x300u);
++        return r.gpu_va;
++    };
++    for (uint32_t i = 0; i < h.vs_count; ++i) {
++        if (_slots->vertexBuffers[i]) {
++            nm_v2_icb_set_vertex_buffer(&h, rec, i, lease(_slots->vertexBuffers[i]->_res) + _slots->vertexOffsets[i]);
++        } else if (_slots->vertexTransientBuffers[i]) {
++            nm_v2_icb_set_vertex_buffer(&h, rec, i, lease(_slots->vertexTransientBuffers[i]->_res) + _slots->vertexOffsets[i]);
++        }
++        if (_slots->fragmentBuffers[i]) {
++            nm_v2_icb_set_fragment_buffer(&h, rec, i, lease(_slots->fragmentBuffers[i]->_res) + _slots->fragmentOffsets[i]);
++        } else if (_slots->fragmentTransientBuffers[i]) {
++            nm_v2_icb_set_fragment_buffer(&h, rec, i, lease(_slots->fragmentTransientBuffers[i]->_res) + _slots->fragmentOffsets[i]);
++        }
++    }
++    if (c->_inheritPipeline) {
++        nm_v2_icb_set_pipeline(rec, (p->_icbHandle & 0xFFFFFFFFFFFFULL) | ((uint64_t)p->_icbInheritedWords << 48));
++    }
++    rec[0] = NM_ICB_NOP(0u);
++    rec[h.draw_off] = NM_ICB_NOP(7u);
++    nm_v2_resource_mark_cpu_written(nm_v2_cb_device_state(_cmdBuf)->_dev, bo->_res.token_id, bo->_res.token_generation,
++                                    bo->_res.token_kind, bo->_res.token_flags);
++    return [self _runRecordsIn:bo->_res offset:0 bytes:h.stride prim:NM_ICB_PRIM_KEEP_STATE];
++}
++
++// Runs `commands` with everything around them that the commands do not bring themselves.
++- (void)_execute:(NMV2IndirectCommandBuffer *)c commands:(BOOL (^)(void))commands {
++    // A pipeline of the right kind has to be bound for the rest of the state, even if every command brings its own.
++    __unsafe_unretained NMV2RenderPipelineState *own = _pipeline;
++    NMV2RenderPipelineState *p = own ? own->_icbPso : nil;
++    if (!p && !c->_inheritPipeline) p = nm_v2_cb_device_state(_cmdBuf)->_lastIcbPso;
++    if (!p) {
++        [self _recordError:NM_V2_ERR_INVALID_ARG message:@"no pipeline that supports indirect command buffers"];
++        return;
++    }
++    nm_v2_cb_retain_fast(_cmdBuf, p);
++    nm_v2_cb_retain_fast(_cmdBuf, c);
++    nm_v2_cb_retain_fast(_cmdBuf, c->_buf);
++    if (_pendingIndexedDrawCount > 0u && ![self _flushPendingIndexedDraws]) return;
++    _pipeline = p;
++    [self _forgetEmittedState];
++    if ([self _flushDrawState] &&
++        ((!c->_inheritBuffers && !c->_inheritPipeline) || [self _runInheritedState:c pipeline:p]) && commands()) {
++        _hasDrawnInPass = YES;
++        _cmdBuf->_diagDrawCount += 1u;
++        _cmdBuf->_hasGpuCommands = YES;
++    }
++    _pipeline = own;
++    [self _forgetEmittedState];
++}
++
++- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer withRange:(NSRange)range {
++    NMV2IndirectCommandBuffer *c = nm_v2_as_icb(indirectCommandBuffer);
++    if (_ended || !_slots || !_cmdBuf || !_cmdBuf->_batch || !c || range.length == 0) return;
++    if (range.location > c->_count || range.length > c->_count - range.location) {
++        [self _recordError:NM_V2_ERR_INVALID_ARG message:@"indirect command range out of bounds"];
++        return;
++    }
++    [self _execute:c commands:^{
++        return [self _runRecordsIn:c->_buf->_res offset:sizeof(NmIcbHeader) + range.location * (uint64_t)c->_stride
++                             bytes:range.length * (uint64_t)c->_stride prim:NM_PRIM_TRIANGLE_LIST];
++    }];
++}
++
++- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer
++                 indirectBuffer:(id<MTLBuffer>)indirectRangeBuffer
++           indirectBufferOffset:(NSUInteger)offset {
++    NMV2IndirectCommandBuffer *c = nm_v2_as_icb(indirectCommandBuffer);
++    NMV2Buffer *r = nm_v2_as_buffer(indirectRangeBuffer);
++    if (_ended || !_slots || !_cmdBuf || !_cmdBuf->_batch || !c || !r || (offset & 3u) || offset + 8u > r->_length) return;
++    uint32_t setup = 0u, parts = 0u;
++    if (nm_pm4_a740_icb_indirect_range([c _header], (uint32_t)c->_count, 0ULL, 0ULL, nullptr, &setup, &parts) != NM_EMIT_OK) return;
++    const uint32_t bytes = 4u * (setup + 16u * parts);
++    NMV2DeviceState *st = nm_v2_cb_device_state(_cmdBuf);
++    NMV2TransientBO *bo = nm_v2_alloc_pooled_staging_bo_state(st, nullptr, 0, bytes, NO);
++    if (!bo || !bo->_res.cpu_ptr ||
++        nm_pm4_a740_icb_indirect_range([c _header], (uint32_t)c->_count, r->_res.gpu_va + offset, bo->_res.gpu_va,
++                                       (uint32_t *)bo->_res.cpu_ptr, &setup, &parts) != NM_EMIT_OK) {
++        [self _recordError:NM_V2_ERR_BACKEND message:@"indirect command range failed"];
++        return;
++    }
++    nm_v2_resource_mark_cpu_written(st->_dev, bo->_res.token_id, bo->_res.token_generation, bo->_res.token_kind, bo->_res.token_flags);
++    nm_v2_cb_retain_fast(_cmdBuf, bo);
++    nm_v2_cb_retain_fast(_cmdBuf, r);
++    for (const NmV2ResourceInfo &x : {r->_res, c->_buf->_res}) { // 0x1000: read by the CP
++        nm_v2_batch_use_resource(_cmdBuf->_batch, x.token_id, x.token_generation, x.token_kind, x.token_flags, 0x1000u);
++    }
++    [self _execute:c commands:^{
++        BOOL ok = [self _runRecordsIn:bo->_res offset:64u * parts bytes:4u * setup prim:NM_ICB_PRIM_KEEP_STATE];
++        for (uint32_t i = 0; ok && i < parts; ++i) {
++            ok = [self _runRecordsIn:bo->_res offset:64u * i bytes:64u
++                                prim:i + 1u < parts ? NM_ICB_PRIM_KEEP_STATE : NM_PRIM_TRIANGLE_LIST];
++        }
++        return ok;
++    }];
++}
++@end
++
++@implementation NMV2BlitCommandEncoder (IndirectCommands)
++- (void)resetCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range {
++    NMV2IndirectCommandBuffer *c = nm_v2_as_icb(buffer);
++    if (!c || range.location > c->_count || range.length > c->_count - range.location) return;
++    const uint32_t skip = NM_ICB_NOP(c->_stride / 4u - 1u);
++    for (NSUInteger i = 0; i < range.length; ++i) {
++        [self fillBuffer:c->_buf range:NSMakeRange(sizeof(NmIcbHeader) + (range.location + i) * c->_stride, 4) pattern4:skip];
++    }
++}
++- (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range {
++    (void)buffer; (void)range;
++}
++- (void)copyIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)source
++                      sourceRange:(NSRange)range
++                      destination:(id<MTLIndirectCommandBuffer>)destination
++                 destinationIndex:(NSUInteger)index {
++    NMV2IndirectCommandBuffer *s = nm_v2_as_icb(source), *d = nm_v2_as_icb(destination);
++    if (!s || !d || s->_stride != d->_stride || range.location > s->_count || range.length > s->_count - range.location ||
++        index > d->_count || range.length > d->_count - index) {
++        return;
++    }
++    NMV2_LOCK_RAW(d->_lock) { [d->_pipelines unionSet:s->_pipelines]; }
++    // Everything but the addresses that point into the record itself.
++    const NmIcbHeader *h = [s _header];
++    const uint32_t pso = s->_inheritPipeline ? 1u : NM_ICB_R_PARAMS;
++    const uint32_t parts[][2] = {{0u, pso},
++                                 {NM_ICB_R_RESTART_INDEX, h->draw_off + 8u - NM_ICB_R_RESTART_INDEX},
++                                 {h->vs_table_off, h->fs_table_off - h->vs_table_off + 2u * h->fs_count}};
++    for (NSUInteger i = 0; i < range.length; ++i) {
++        const NSUInteger from = sizeof(NmIcbHeader) + (range.location + i) * s->_stride;
++        const NSUInteger to = sizeof(NmIcbHeader) + (index + i) * d->_stride;
++        for (const auto &p : parts) {
++            if (p[1]) [self copyFromBuffer:s->_buf sourceOffset:from + p[0] * 4u toBuffer:d->_buf destinationOffset:to + p[0] * 4u size:p[1] * 4u];
++        }
++    }
++}
++@end
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 7fe2467..bcc18af 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1972,6 +1972,7 @@ static void (*gNmV2TestMidSyncCopyHook)(void) = nullptr;
+ 
+ @class NMV2Texture;
+ @class NMV2CommandBuffer;
++@class NMV2RenderPipelineState;
+ static inline uint32_t nm_v2_anchor_key_for_tex(NMV2Texture *baseTex);
+ static BOOL nm_v2_try_promote_ws_ubwc_texture(NMV2Texture *, uint64_t, const char *, bool = false,
+                                               bool * = nullptr, NMV2CommandBuffer * = nil,
+@@ -4618,6 +4619,7 @@ struct NMV2YCbCrCscPipeline {
+     NMV2ShaderBinarySlab *_curShaderSlab;
+     NMV2StateSegmentSlab *_curSdsSlab; // nm04a Pillar 2: protected by _smallBufLock
+     std::unordered_multimap<uint64_t, NMV2SdsCacheEntry> _sdsDedup;
++    __weak NMV2RenderPipelineState *_lastIcbPso;
+     uint64_t _smallBufEpoch;
+     std::atomic<uint64_t> _smallBufEpochAtomic; // #912 P1-4: lock-free PSO SDS fault-epoch check
+     BOOL _smallBufClosing;
+@@ -13491,10 +13493,32 @@ static constexpr uint32_t kNMV2MaxVertexAttrs = 16;
+     NmV2VertexAttrDesc _vertexAttrs[kNMV2MaxVertexAttrs];
+     uint32_t _vertexAttrCount;
+     NSString *_label;
++    // supportIndirectCommandBuffers: the same pipeline compiled for indirect commands (icb_layout.h).
++    NMV2RenderPipelineState *_icbPso;
++    // In that one: its state segment, as the handle indirect commands store (length above bit 48).
++    uint64_t _icbHandle;
++    uint32_t _icbInheritedWords;
++    NMV2StateSegmentSlab *_icbSlab;
++    id<MTLBuffer> _icbSamplers;
+ }
+ @property(readonly, nullable) NSString *label;
+ @end
+ 
++@interface NMV2IndirectCommandBuffer : NMV2Object <MTLIndirectCommandBuffer> {
++@public
++    __weak id<MTLDevice> _device;
++    NMV2Buffer *_buf; // NmIcbHeader, then the records
++    NMV2Lock _lock;
++    NSMutableSet *_pipelines; // those the CPU recorded; under _lock
++    MTLResourceOptions _options;
++    NSUInteger _count;
++    uint32_t _stride;
++    BOOL _inheritBuffers;
++    BOOL _inheritPipeline;
++}
++@property(copy, nullable) NSString *label;
++@end
++
+ static inline BOOL nm_v2_f32_bits_eq(float a, float b) {
+     uint32_t ua = 0u, ub = 0u;
+     memcpy(&ua, &a, sizeof(ua));
+@@ -25352,8 +25376,7 @@ static std::shared_ptr<NMV2ArgBufTable> nm_v2_build_argbuf_table_from_struct(MTL
+ }
+ 
+ - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipeline atIndex:(NSUInteger)index {
+-    (void)pipeline;
+-    [self _writeHandle:0ULL expectedKind:kNMV2ArgBufVft atIndex:index];
++    [self _writeHandle:pipeline.gpuResourceID._impl expectedKind:kNMV2ArgBufVft atIndex:index];
+ }
+ - (void)setRenderPipelineStates:(const id<MTLRenderPipelineState> __nullable [__nonnull])pipelines withRange:(NSRange)range {
+     for (NSUInteger i = 0; i < range.length; ++i) {
+@@ -25370,8 +25393,7 @@ static std::shared_ptr<NMV2ArgBufTable> nm_v2_build_argbuf_table_from_struct(MTL
+     }
+ }
+ - (void)setIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer atIndex:(NSUInteger)index {
+-    (void)indirectCommandBuffer;
+-    [self _writeHandle:0ULL expectedKind:kNMV2ArgBufVft atIndex:index];
++    [self _writeHandle:indirectCommandBuffer.gpuResourceID._impl expectedKind:kNMV2ArgBufVft atIndex:index];
+ }
+ - (void)setIndirectCommandBuffers:(const id<MTLIndirectCommandBuffer> __nullable [__nonnull])buffers withRange:(NSRange)range {
+     for (NSUInteger i = 0; i < range.length; ++i) {
+@@ -26338,7 +26360,7 @@ static NMV2VisibleFunctionTable *nm_v2_new_visible_function_table(id<MTLDevice>
+     (void)imageblockDimensions;
+     return 0;
+ }
+-- (BOOL)supportIndirectCommandBuffers { return NO; }
++- (BOOL)supportIndirectCommandBuffers { return _icbPso != nil; }
+ - (MTLShaderValidation)shaderValidation { return MTLShaderValidationDefault; }
+ - (NSInteger)shaderValidationState { return 0; }
+ - (NSInteger)textureWriteRoundingMode { return 0; }
+@@ -26346,7 +26368,7 @@ static NMV2VisibleFunctionTable *nm_v2_new_visible_function_table(id<MTLDevice>
+ - (uint64_t)uniqueIdentifier { return _vsRes.token_id ? _vsRes.token_id : _globalTraceObjectID; }
+ - (uint64_t)gpuHandle { return _vsRes.gpu_va; }
+ - (uint64_t)gpuAddress { return _vsRes.gpu_va; }
+-- (MTLResourceID)gpuResourceID { return MTLResourceID{_vsRes.gpu_va}; }
++- (MTLResourceID)gpuResourceID { return MTLResourceID{_icbPso ? _icbPso->_icbHandle : _vsRes.gpu_va}; }
+ - (NSUInteger)resourceIndex { return 0; }
+ - (id)reflection {
+     NMV2RenderPipelineReflection *refl = [[NMV2RenderPipelineReflection alloc] init];
+@@ -37979,6 +38001,10 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+ }
+ - (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage {
+     if (!_cmdBuf || !_cmdBuf->_batch || !resource) return;
++    if ([resource isKindOfClass:[NMV2IndirectCommandBuffer class]]) {
++        nm_v2_cb_retain_fast(_cmdBuf, resource);
++        resource = ((NMV2IndirectCommandBuffer *)resource)->_buf;
++    }
+     // Normalize declared usage for GPU-read-only resources so dispatch & split replay never resurrect writes.
+     const MTLResourceUsage effectiveUsage =
+         nm_v2_resource_is_gpu_ro(resource) ? (usage & ~MTLResourceUsageWrite) : usage;
+@@ -42373,6 +42399,10 @@ regularIndexed:
+ 
+ - (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages {
+     if (_ended || !_slots || !_cmdBuf || !_cmdBuf->_batch || !resource) return;
++    if ([resource isKindOfClass:[NMV2IndirectCommandBuffer class]]) {
++        nm_v2_cb_retain_fast(_cmdBuf, resource);
++        resource = ((NMV2IndirectCommandBuffer *)resource)->_buf;
++    }
+     if (_pendingIndexedDrawCount > 0u && ![self _flushPendingIndexedDraws]) return;
+     const BOOL reqWrite = ((usage & MTLResourceUsageWrite) != 0);
+     const BOOL isWriteBool = reqWrite && !nm_v2_resource_is_gpu_ro(resource);
+@@ -43243,7 +43273,17 @@ controlPointIndexBufferOffset:(NSUInteger)controlPointIndexBufferOffset
+ - (void)setDepthStencilWriteDisabled:(BOOL)disabled { (void)disabled; }
+ @end
+ 
++#include "NMV2IndirectCommandBuffer.inc"
++
+ @implementation NMV2DeferredRenderCommandEncoder
++- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer withRange:(NSRange)range {
++    [self _push:^(NMV2RenderCommandEncoder *e) { [e executeCommandsInBuffer:buffer withRange:range]; }];
++}
++- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)buffer
++                 indirectBuffer:(id<MTLBuffer>)range
++           indirectBufferOffset:(NSUInteger)offset {
++    [self _push:^(NMV2RenderCommandEncoder *e) { [e executeCommandsInBuffer:buffer indirectBuffer:range indirectBufferOffset:offset]; }];
++}
+ + (const char *)nmV2ReferenceIOGPUClassName { return "IOGPUMetalRenderCommandEncoder"; }
+ - (id<MTLDevice>)device { return _device; }
+ - (NSUInteger)tileWidth { return 32; }
+@@ -51286,6 +51326,23 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+ 
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                                                              error:(NSError **)error {
++    NMV2RenderPipelineState *pso =
++        (NMV2RenderPipelineState *)[self _newRenderPipelineStateWithDescriptor:descriptor indirect:NO error:error];
++    if (!pso || pso->_icbPso || !descriptor.supportIndirectCommandBuffers) return pso;
++    NMV2RenderPipelineState *indirect =
++        (NMV2RenderPipelineState *)[self _newRenderPipelineStateWithDescriptor:descriptor indirect:YES error:error];
++    if (!indirect) return nil;
++    NMV2DeviceState *st = nm_v2_state(self);
++    NMV2_LOCK(st) {
++        pso->_icbPso = indirect;
++        st->_lastIcbPso = indirect;
++    }
++    return pso;
++}
++
++- (id<MTLRenderPipelineState>)_newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
++                                                           indirect:(BOOL)indirect
++                                                              error:(NSError **)error {
+     NM_CPUPROF_SCOPE(kNmProfNewPSO);
+     NMV2DeviceState *st = nm_v2_state(self);
+     if (!st || !st->_dev) {
+@@ -51353,9 +51410,11 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+         return has;
+     };
+     const BOOL vsHasAirSource = fnHasAirSource(vsFn);
+-    if (vsResolvedLinked.count > 0 && vsMissingLinked == 0 && vsHasAirSource) {
++    const uint32_t addrMode = indirect ? NM_ICB_GLOBAL_ADDR_MODE : 0u;
++    if (((vsResolvedLinked.count > 0 && vsMissingLinked == 0) || indirect) && vsHasAirSource) {
+         NMV2Function *linkedVs = nm_v2_clone_function_for_compile(vsFn);
+-        if (!nm_v2_compile_air_function(st, linkedVs, nil, descriptor.vertexLinkedFunctions, error, vsPreloaded)) {
++        if (!nm_v2_compile_air_function_ex(st, linkedVs, nil, descriptor.vertexLinkedFunctions, NO, NO, nullptr, error,
++                                           1u, nullptr, vsPreloaded, NO, addrMode)) {
+             nm_v2_diag_logf("newRenderPipelineState -> nil (vs linked compile failed vs=%s err=%s)",
+                             vsFn->_name.UTF8String ?: "",
+                             (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
+@@ -51378,7 +51437,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+     // BinningVS variant directly as the primary VS when it strictly shrinks instructions with zero
+     // spill, eliminating all dead non-position varying math and unused VFD attribute fetches in
+     // SYSMEM shadow passes (e.g. 3DMark SNL 4096x4096 / 2048x2048 shadow draws).
+-    if (synthesizedEmptyDepthFs && vsHasAirSource && vsFn->_hasAirCompiled &&
++    if (synthesizedEmptyDepthFs && !indirect && vsHasAirSource && vsFn->_hasAirCompiled &&
+         vsFn->_airCompiled.reflection.output_count > 1u) {
+         static BOOL sDisableDepthOnlyBinVs = NO;
+         static dispatch_once_t sDisableDepthOnlyBinVsOnce;
+@@ -51436,10 +51495,11 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+         const BOOL fsHasAirSource = fnHasAirSource(fsFn);
+         const uint32_t pipelineSamples = (uint32_t)nm_v2_effective_sample_count(descriptor.rasterSampleCount, nm_v2_state_chip_id(st));
+         const BOOL needSampleClone = (pipelineSamples == 2u || pipelineSamples == 4u);
+-        if (((fsResolvedLinked.count > 0 && fsMissingLinked == 0) || needSampleClone) && fsHasAirSource) {
++        if (((fsResolvedLinked.count > 0 && fsMissingLinked == 0) || needSampleClone || indirect) && fsHasAirSource) {
+             NMV2Function *specializedFs = nm_v2_clone_function_for_compile(fsFn);
+             if (!nm_v2_compile_air_function_ex(st, specializedFs, nil, descriptor.fragmentLinkedFunctions,
+-                                               NO, YES, nullptr, error, pipelineSamples, nullptr, fsPreloaded)) {
++                                               NO, YES, nullptr, error, pipelineSamples, nullptr, fsPreloaded,
++                                               NO, addrMode)) {
+                 nm_v2_diag_logf("newRenderPipelineState -> nil (fs linked/msaa compile failed fs=%s samp=%u err=%s)",
+                                 fsFn->_name.UTF8String ?: "", pipelineSamples,
+                                 (error && *error) ? (*error).localizedDescription.UTF8String : "unknown");
+@@ -51849,7 +51909,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+         (uint64_t)(st->_devInfo.chip_id ? st->_devInfo.chip_id : NM_ADRENO740_CHIP_ID) |
+         (1ULL << 32) | (fsFn->_usesDescSet1 ? (1ULL << 33) : 0ULL) |
+         (logicOpEnabled ? ((1ULL << 34) | ((uint64_t)(logicOpCode & 0xFu) << 35)) : 0ULL) |
+-        (openGLModeEnabled ? (1ULL << 39) : 0ULL);
++        (openGLModeEnabled ? (1ULL << 39) : 0ULL) | (indirect ? (1ULL << 40) : 0ULL);
+     const uint32_t linkedHashCount = (uint32_t)(linkedHashes.size() / 32u);
+     const int32_t krc = nm_v2_pipeline_cache_key_digest_ex(
+         nm_v2_compiler_rev_str(), 2u, combinedShaderHash, combinedFcHash,
+@@ -52121,6 +52181,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+     uint32_t sdsWords[1024];
+     uint32_t sdsWritten = 0u;
+     BOOL psoDiskHit = NO;
++    havePsoDiskKey = havePsoDiskKey && !indirect;
+     if (havePsoDiskKey) {
+         if (nm::pso_cache::load(psoCacheDir, psoCacheMetalNaming != NO, psoChipId,
+                                 psoDiskKey, psoCompilerRev, cachedPsoRec) == nm::pso_cache::Status::Hit) {
+@@ -52584,6 +52645,20 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+         }
+         pso->_fsBindlessSig = fsH;
+     }
++    NmIcbPipelineExtra icbExtra{};
++    if (indirect) {
++        // The state segment brings the vertex fetch setup: the encoder has none of its own to emit.
++        icbExtra.attr_count = attrCount;
++        for (uint32_t i = 0; i < attrCount; ++i) {
++            const NmV2VertexAttrDesc &a = parsedAttrs[i];
++            icbExtra.attrs[i] = {bindingSlotMap[a.buffer_index], a.offset, a.vertex_format, a.dst_regid};
++        }
++        for (uint32_t i = 0; i < bindingCount; ++i) {
++            icbExtra.stride[bindingSlotMap[i]] = bindingStrides[i];
++            icbExtra.step_rate[bindingSlotMap[i]] = bindingPerInstance[i];
++        }
++        attrCount = bindingCount = bindingDynamicStrideMask = 0u;
++    }
+     pso->_vertexBindingCount = bindingCount;
+     pso->_vertexBindingDynamicStrideMask = bindingDynamicStrideMask;
+     uint32_t vbSlotMask = 0u;
+@@ -53265,9 +53340,55 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+         pso->_rustCachedPso = nm_v2_cached_render_pipeline_create(&tplBnd);
+         pso->_rustCachedPsoEpoch = pso->_sdsSlab ? pso->_sdsEpoch : (hasBinOverride ? pso->_binningSdsEpoch : 0ULL);
+     }
++    if (indirect && ![self _buildIndirectState:pso extra:icbExtra]) {
++        if (error) *error = nm_make_error(NM_V2_ERR_EMIT, @"pipeline state for indirect commands failed");
++        return nil;
++    }
+     return nm_v2_publish_pipeline(st, cacheKey, pso);
+ }
+ 
++- (BOOL)_buildIndirectState:(NMV2RenderPipelineState *)pso extra:(NmIcbPipelineExtra &)x {
++    NMV2DeviceState *st = nm_v2_state(self);
++    static_assert(sizeof(x.prefetch) == sizeof(pso->_fsPrefetch));
++    memcpy(&x.prefetch, &pso->_fsPrefetch, sizeof(x.prefetch));
++    x.stage[0] = {(const uint8_t *)pso->_vsImmWords.bytes, (uint32_t)pso->_vsImmWords.length, pso->_vsImmConstOffsetVec4,
++                  (uint32_t)pso->_vsConstsUboIdx, pso->_vsConstsUboIdx >= 0 ? pso->_vsConstantDataSize : 0u,
++                  pso->_vsRes.gpu_va + pso->_vsConstantDataOffset};
++    x.stage[1] = {(const uint8_t *)pso->_fsImmWords.bytes, (uint32_t)pso->_fsImmWords.length, pso->_fsImmConstOffsetVec4,
++                  (uint32_t)pso->_fsConstsUboIdx, pso->_fsConstsUboIdx >= 0 ? pso->_fsConstantDataSize : 0u,
++                  pso->_fsRes.gpu_va + pso->_fsConstantDataOffset};
++    if (pso->_vsInlineSamplerCount || pso->_fsInlineSamplerCount) {
++        const NSUInteger setBytes = NM_A740_BINDLESS_SLOT_COUNT * NM_A740_BINDLESS_DESC_BYTES;
++        pso->_icbSamplers = [self newBufferWithLength:2u * setBytes options:MTLResourceStorageModeShared];
++        uint8_t *at = (uint8_t *)pso->_icbSamplers.contents;
++        if (!at) return NO;
++        for (uint32_t i = 0; i < pso->_vsInlineSamplerCount; ++i) {
++            const NMV2InlineSamplerSlot &is = pso->_vsInlineSamplers[i];
++            if (is.slot < NM_A740_BINDLESS_SLOT_COUNT) memcpy(at + is.slot * NM_A740_BINDLESS_DESC_BYTES, is.dwords, NM_A740_BINDLESS_DESC_BYTES);
++        }
++        for (uint32_t i = 0; i < pso->_fsInlineSamplerCount; ++i) {
++            const NMV2InlineSamplerSlot &is = pso->_fsInlineSamplers[i];
++            if (is.slot < NM_A740_BINDLESS_SLOT_COUNT) memcpy(at + setBytes + is.slot * NM_A740_BINDLESS_DESC_BYTES, is.dwords, NM_A740_BINDLESS_DESC_BYTES);
++        }
++        (void)pso->_icbSamplers.contents;
++        x.bindless_va[0] = ((NMV2Buffer *)pso->_icbSamplers)->_res.gpu_va;
++        x.bindless_va[1] = x.bindless_va[0] + setBytes;
++    }
++    uint32_t words[2048], count = 0u;
++    uint64_t va = 0ULL;
++    NMV2StateSegmentSlab *slab = nil;
++    if (nm_v2_compile_icb_pipeline(st->_dev, &pso->_descTemplate, pso->_hasMrtExt ? &pso->_mrtExt : nullptr,
++                                   pso->_hasLinkageExt ? &pso->_linkageExt : nullptr, pso->_hasExt2 ? &pso->_ext2 : nullptr,
++                                   &x, words, 2048u, &count) != NM_V2_OK ||
++        ![st _uploadPsoDrawStateWords:words count:count outSlab:&slab outVa:&va]) {
++        return NO;
++    }
++    pso->_icbSlab = slab;
++    pso->_icbHandle = va | ((uint64_t)count << 48);
++    pso->_icbInheritedWords = x.inherited_words;
++    return YES;
++}
++
+ - (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
+                                                            options:(MTLPipelineOption)options
+                                                         reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection
+@@ -53573,7 +53694,7 @@ static void nm_v2_fill_base_limits(id device);
+ - (BOOL)supportsTessellation { return NO; }
+ - (BOOL)supportsIndirectTessellation { return NO; }
+ - (BOOL)supportsIndirectStageInRegion { return NO; }
+-- (BOOL)supportsGFXIndirectCommandBuffers { return NO; }
++- (BOOL)supportsGFXIndirectCommandBuffers { return YES; }
+ - (BOOL)supportsCMPIndirectCommandBuffers { return NO; }
+ - (BOOL)supports3DBCTextures { return NO; }
+ - (BOOL)supportsBinaryLibraries { return NO; }
+@@ -53620,18 +53741,15 @@ static void nm_v2_fill_base_limits(id device);
+ - (id<MTLArgumentEncoder>)newArgumentEncoderWithLayout:(id)layout {
+     return [self newIndirectArgumentEncoderWithLayout:layout];
+ }
+-// No indirect command buffers (supportsGFX/CMPIndirectCommandBuffers == NO), no ray tracing.
+ - (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor
+                                                        maxCommandCount:(NSUInteger)maxCount
+                                                                options:(MTLResourceOptions)options {
+-    (void)descriptor; (void)maxCount; (void)options;
+-    return nil;
++    return [NMV2IndirectCommandBuffer _withDevice:self descriptor:descriptor count:maxCount options:options];
+ }
+ - (id)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor
+                                     maxCount:(NSUInteger)maxCount
+                                      options:(MTLResourceOptions)options {
+-    (void)descriptor; (void)maxCount; (void)options;
+-    return nil;
++    return [self newIndirectCommandBufferWithDescriptor:descriptor maxCommandCount:maxCount options:options];
+ }
+ - (id)newIndirectRenderCommandEncoderWithBuffer:(id<MTLBuffer>)buffer {
+     (void)buffer;
+diff --git a/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h b/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h
+index f2e2705..039f996 100644
+--- a/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h
++++ b/objc/NativeAdrenoMetalV2/NativeMetalV2FFI.h
+@@ -1070,6 +1070,15 @@ int32_t nm_v2_compile_pso_draw_state(NmV2Device *dev,
+                                      uint32_t *out_dwords,
+                                      uint32_t max_dwords,
+                                      uint32_t *out_written_dwords);
++int32_t nm_v2_compile_icb_pipeline(NmV2Device *dev,
++                                   const NmV2RenderPipelineDesc *desc,
++                                   const NmV2RenderPipelineMrtExt *mrt_ext,
++                                   const NmV2RenderPipelineLinkageExt *linkage_ext,
++                                   const NmV2RenderPipelineExt2 *ext2,
++                                   void *icb_extra, /* NmIcbPipelineExtra */
++                                   uint32_t *out_dwords,
++                                   uint32_t max_dwords,
++                                   uint32_t *out_written_dwords);
+ int32_t nm_v2_compile_pso_draw_state_binning(NmV2Device *dev,
+                                              const NmV2RenderPipelineDesc *desc,
+                                              const NmV2RenderPipelineMrtExt *mrt_ext,
+diff --git a/rust/metal-plan/src/batch_builder.rs b/rust/metal-plan/src/batch_builder.rs
+index 826e533..3232865 100644
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -659,10 +659,15 @@ pub const USE_RESOURCE_STAGE_VERTEX: u32 = 1 << 16;
+ pub const USE_RESOURCE_STAGE_FRAGMENT: u32 = 1 << 17;
+ pub const USE_RESOURCE_STAGE_COMPUTE: u32 = 1 << 18;
+ pub const USE_RESOURCE_LEASE_ONLY: u32 = 1 << 19;
++/// Read by the CP itself, past the UCHE: indirect command ranges.
++pub const USE_RESOURCE_STAGE_INDIRECT: u32 = 1 << 20;
+ 
+ #[inline]
+ fn decode_use_resource_stages(uacc: u32) -> (u32, u32) {
+     let acc = uacc & 0xFFFF;
++    if (uacc & USE_RESOURCE_STAGE_INDIRECT) != 0 {
++        return (acc, stage_mask::ALL_COMMANDS);
++    }
+     let stg_bits = uacc & (USE_RESOURCE_STAGE_VERTEX | USE_RESOURCE_STAGE_FRAGMENT);
+     let stages = if stg_bits == 0 {
+         stage_mask::VERTEX | stage_mask::FRAGMENT
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index c684ed7..8eb3ace 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -294,6 +294,16 @@ unsafe extern "C" {
+         out_capacity_words: u32,
+         out_word_count: *mut u32,
+     ) -> i32;
++    fn nm_pm4_a740_compile_icb_pipeline(
++        pl: *const native_metal_schema::NmRenderPipelinePayload,
++        mrt_ext: *const native_metal_schema::NmRenderPipelineMrtExtPayload,
++        link_ext: *const native_metal_schema::NmRenderPipelineLinkageExtPayload,
++        ext2: *const native_metal_schema::NmRenderPipelineExt2Payload,
++        extra: *mut core::ffi::c_void,
++        out_words: *mut u32,
++        out_capacity_words: u32,
++        out_word_count: *mut u32,
++    ) -> i32;
+     fn nm_pm4_a740_compile_pso_draw_state_binning(
+         pl: *const native_metal_schema::NmRenderPipelinePayload,
+         mrt_ext: *const native_metal_schema::NmRenderPipelineMrtExtPayload,
+@@ -5363,6 +5373,26 @@ pub extern "C" fn nm_v2_compile_pso_draw_state(
+     out_dwords: *mut u32,
+     max_dwords: u32,
+     out_written_dwords: *mut u32,
++) -> i32 {
++    nm_v2_compile_icb_pipeline(
++        dev, desc, mrt_ext, linkage_ext, ext2, core::ptr::null_mut(), out_dwords, max_dwords, out_written_dwords,
++    )
++}
++
++/// The same for a pipeline bound from an indirect command: `icb_extra` (`NmIcbPipelineExtra`) adds what an
++/// encoder would otherwise emit around it.
++#[unsafe(no_mangle)]
++#[allow(clippy::too_many_arguments)]
++pub extern "C" fn nm_v2_compile_icb_pipeline(
++    dev: *mut NmV2Device,
++    desc: *const NmV2RenderPipelineDesc,
++    mrt_ext: *const NmV2RenderPipelineMrtExt,
++    linkage_ext: *const NmV2RenderPipelineLinkageExt,
++    ext2: *const NmV2RenderPipelineExt2,
++    icb_extra: *mut core::ffi::c_void,
++    out_dwords: *mut u32,
++    max_dwords: u32,
++    out_written_dwords: *mut u32,
+ ) -> i32 {
+     guard_ffi(|| {
+         if dev.is_null()
+@@ -5404,15 +5434,28 @@ pub extern "C" fn nm_v2_compile_pso_draw_state(
+         #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock")))]
+         {
+             let st = unsafe {
+-                nm_pm4_a740_compile_pso_draw_state(
+-                    &pso_pl,
+-                    mrt_pl.as_ref().map_or(core::ptr::null(), |m| m as *const _),
+-                    link.as_ref().map_or(core::ptr::null(), |l| l as *const _),
+-                    ext2_opt.as_ref().map_or(core::ptr::null(), |e| e as *const _),
+-                    out_dwords,
+-                    max_dwords,
+-                    out_written_dwords,
+-                )
++                if icb_extra.is_null() {
++                    nm_pm4_a740_compile_pso_draw_state(
++                        &pso_pl,
++                        mrt_pl.as_ref().map_or(core::ptr::null(), |m| m as *const _),
++                        link.as_ref().map_or(core::ptr::null(), |l| l as *const _),
++                        ext2_opt.as_ref().map_or(core::ptr::null(), |e| e as *const _),
++                        out_dwords,
++                        max_dwords,
++                        out_written_dwords,
++                    )
++                } else {
++                    nm_pm4_a740_compile_icb_pipeline(
++                        &pso_pl,
++                        mrt_pl.as_ref().map_or(core::ptr::null(), |m| m as *const _),
++                        link.as_ref().map_or(core::ptr::null(), |l| l as *const _),
++                        ext2_opt.as_ref().map_or(core::ptr::null(), |e| e as *const _),
++                        icb_extra,
++                        out_dwords,
++                        max_dwords,
++                        out_written_dwords,
++                    )
++                }
+             };
+             if st == 0 {
+                 NM_V2_OK
+@@ -5422,7 +5465,7 @@ pub extern "C" fn nm_v2_compile_pso_draw_state(
+         }
+         #[cfg(not(all(any(target_os = "macos", target_os = "ios"), not(test), not(feature = "host-mock"))))]
+         {
+-            let _ = (&pso_pl, &mrt_pl, &link, &ext2_opt);
++            let _ = (&pso_pl, &mrt_pl, &link, &ext2_opt, icb_extra);
+             // Non-macOS / `cargo test` deterministic mock (real C++ compiler is verified by
+             // `pm4_a740_test` + macOS ObjC++ host test linking `libpm4_a740.a`).
+             if max_dwords < 4 {
+@@ -8705,6 +8748,9 @@ fn decode_use_resource_mask(is_write: u32) -> u32 {
+     if (is_write & 0x800) != 0 {
+         mask |= metal_plan::USE_RESOURCE_LEASE_ONLY;
+     }
++    if (is_write & 0x1000) != 0 {
++        mask |= metal_plan::USE_RESOURCE_STAGE_INDIRECT;
++    }
+     mask
+ }
+ 
+diff --git a/schema/include/native_metal/icb_layout.h b/schema/include/native_metal/icb_layout.h
+new file mode 100644
+index 0000000..035fef4
+--- /dev/null
++++ b/schema/include/native_metal/icb_layout.h
+@@ -0,0 +1,54 @@
++// SPDX-License-Identifier: BSD-2-Clause-Patent
++#pragma once
++#include <stdint.h>
++
++/*
++ * Indirect command buffer: a header followed by one fixed-size record per command. A record is PM4 that
++ * the CP runs straight out of the buffer (CP_INDIRECT_BUFFER over a range of records). The CPU writes the
++ * packets once; encoding a command, on either side, only patches their payload words.
++ *
++ * Render record, in dwords:
++ *   0             CP_NOP: skips the whole record while the command is empty, nothing once it is encoded
++ *   NM_ICB_R_*    pipeline and parameter draw states, buffer table base, registers
++ *   vfd_off       4 per vertex buffer (VFD_VERTEX_BUFFER_BASE, SIZE)
++ *   draw_off      the draw
++ *   ...           CP_NOP over the rest: two UBO descriptors and the buffer address tables they describe
++ */
++#define NM_ICB_DESC_SET 4u /* bindless set of the address tables: slot 0 vertex or kernel, slot 1 fragment */
++#define NM_ICB_GLOBAL_ADDR_MODE 0x80000000u /* global_addr_buffer_mask: compile for indirect commands */
++#define NM_ICB_STRIDE 64u /* stride of an indirect draw that is a range of records, 64 bytes each unit */
++#define NM_ICB_PRIM_KEEP_STATE 0u /* its primitive type: a record that sets state for the range after it */
++
++enum {
++    NM_ICB_R_PSO = 2,    /* draw state group 0: count | flags, address */
++    NM_ICB_R_PARAMS = 5, /* draw state group 1 */
++    NM_ICB_R_RESTART_INDEX = 17,
++    NM_ICB_R_PC_CNTL = 19,
++    NM_ICB_R_INDEX_OFFSET = 21,
++    NM_ICB_R_INSTANCE_OFFSET = 23,
++    NM_ICB_R_VS_PARAMS = 29, /* draw id, base vertex, base instance, 0 */
++    NM_ICB_R_VFD = 33
++};
++
++#define NM_ICB_NOP(n) (0x70100000u | (n) | (nm_icb_parity(n) << 15)) /* CP_NOP with n payload dwords */
++static inline uint32_t nm_icb_parity(uint32_t v) {
++    v ^= v >> 16; v ^= v >> 8; v ^= v >> 4;
++    return (0x9669u >> (v & 15u)) & 1u;
++}
++
++/* pkt7 headers and first dwords of the draw, checked against the register headers by the emitter. */
++#define NM_ICB_DRAW_HDR3 0x70388003u
++#define NM_ICB_DRAW_HDR7 0x70380007u
++
++#define NM_ICB_PRIM_TYPES 0x64329u /* hardware primitive types by MTLPrimitiveType, 4 bits each */
++#define NM_ICB_PSO_GROUP 0x710000u /* CP_SET_DRAW_STATE flags of draw state group 0 */
++
++typedef struct NmIcbHeader {
++    uint32_t records_lo, records_hi;
++    uint32_t stride;   /* bytes per record */
++    uint32_t vfd_off;  /* dword offsets inside a record */
++    uint32_t draw_off;
++    uint32_t vs_table_off, fs_table_off;
++    uint32_t vs_count, fs_count;
++    uint32_t reserved[7];
++} NmIcbHeader;

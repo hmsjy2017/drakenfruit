@@ -1,0 +1,194 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 21:50:50 +0000
+Subject: [PATCH 20/35] Scissor changes write the scissor alone; neighbouring
+ registers go in one packet
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/include/pm4_a740/ib_writer.hpp |  3 +-
+ cpp/pm4-a740/src/emitter.cpp                | 14 +++-
+ cpp/pm4-a740/src/ib_writer.cpp              | 18 +++--
+ cpp/pm4-a740/src/sysmem_3d.cpp              | 75 +++++++++++----------
+ 4 files changed, 66 insertions(+), 44 deletions(-)
+
+diff --git a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+index a4e1411..99cc8f4 100644
+--- a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+@@ -1070,7 +1070,8 @@ NmEmitStatus emit_render_pipeline_state_binning_dynamic(
+     const NmRenderPipelineExt2Payload *ext2 = nullptr);
+ NmEmitStatus emit_viewport_scissor_state(IbWriter &writer, const NmViewportScissorPayload &pl);
+ NmEmitStatus emit_viewports_scissors_state(IbWriter &writer, const NmViewportScissorPayload *pls,
+-                                           uint32_t count, uint32_t max_rt_w = 0, uint32_t max_rt_h = 0);
++                                           uint32_t count, uint32_t max_rt_w = 0, uint32_t max_rt_h = 0,
++                                           bool scissor_only = false);
+ // step_rate is indexed by the buffer index; 0 = per vertex.
+ NmEmitStatus emit_vertex_fetch_state(IbWriter &writer, const NmVertexAttributeDesc *attrs,
+                                      uint32_t attr_count, const uint32_t *step_rate);
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 2d139f6..4495825 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -3110,13 +3110,23 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                 if (count == 0u || count > 16u) {
+                     return NM_EMIT_ERR_INVALID_ARGUMENT;
+                 }
+-                NmViewportScissorPayload vps[16]{};
++                NmViewportScissorPayload vps[16];
+                 std::memcpy(vps, cur_vp_ptr, c.payload_bytes);
+                 if (!record_only) {
+                     rs = dst_writer.ensure_budget(28u * count + 16u, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS);
+                     if (rs != NM_EMIT_OK) return rs;
+                 }
+-                rs = emit_viewports_scissors_state(dst_writer, vps, count, pstate.rt_w, pstate.rt_h);
++                bool scissor_only = pstate.last_vp_valid && c.payload_bytes == pstate.last_vp_len;
++                for (uint32_t i = 0; scissor_only && i < count; ++i) {
++                    NmViewportScissorPayload prev;
++                    std::memcpy(&prev, payload_base + pstate.last_vp_off + i * sizeof(prev), sizeof(prev));
++                    prev.scissor_x = vps[i].scissor_x;
++                    prev.scissor_y = vps[i].scissor_y;
++                    prev.scissor_w = vps[i].scissor_w;
++                    prev.scissor_h = vps[i].scissor_h;
++                    scissor_only = std::memcmp(&prev, &vps[i], sizeof(prev)) == 0;
++                }
++                rs = emit_viewports_scissors_state(dst_writer, vps, count, pstate.rt_w, pstate.rt_h, scissor_only);
+                 if (rs == NM_EMIT_OK) {
+                     if (prof_is_armed()) pstate.dstat.vp_emitted++;
+                     pstate.last_vp_valid = true;
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index 59dfab9..ec9de7d 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -884,13 +884,17 @@ NmEmitStatus IbWriter::emit_context_reg_bunch(const std::pair<uint32_t, uint32_t
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+ #if NM_A6XX
+-    // The registers one by one: some are not here, and the bunch is stricter about which it takes.
+-    for (size_t i = 0; i < count; ++i) {
+-        const uint32_t mirror = a6xx_hlsq_bindless(reg_vals[i].first & ~1u) ;
+-        NmEmitStatus st = emit_pkt4(reg_vals[i].first, &reg_vals[i].second, 1u);
+-        if (st == NM_EMIT_OK && mirror) {
+-            st = emit_pkt4(mirror | (reg_vals[i].first & 1u), &reg_vals[i].second, 1u);
+-        }
++    // Ordinary writes, neighbours together: some registers are not here, and the bunch is stricter about which it takes.
++    for (size_t i = 0; i < count;) {
++        const uint32_t reg = reg_vals[i].first;
++        const uint32_t mirror = a6xx_hlsq_bindless(reg & ~1u);
++        uint32_t run[32];
++        uint32_t n = 0;
++        do run[n++] = reg_vals[i++].second;
++        while (!mirror && reg != 0u && n < 32u && i < count && reg_vals[i].first == reg + n &&
++               !a6xx_hlsq_bindless(reg_vals[i].first & ~1u));
++        NmEmitStatus st = emit_pkt4(reg, run, n);
++        if (st == NM_EMIT_OK && mirror) st = emit_pkt4(mirror | (reg & 1u), run, 1u);
+         if (st != NM_EMIT_OK) return st;
+     }
+     return NM_EMIT_OK;
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index 12baab7..e1045e7 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -3893,7 +3893,8 @@ uint32_t calc_guardband_a740(float offset, float scale) {
+ //      + GRAS_CL_VIEWPORT_ZCLAMP[idx] + RB_VIEWPORT_ZCLAMP_{MIN,MAX} + GRAS_CL_GUARDBAND_CLIP_ADJ
+ //   2. Contiguous PKT4 (or per-slot PKT4): GRAS_SC_SCREEN_SCISSOR[idx].{TL,BR}
+ NmEmitStatus emit_viewports_scissors_state(IbWriter &writer, const NmViewportScissorPayload *pls,
+-                                           uint32_t count, uint32_t max_rt_w, uint32_t max_rt_h) {
++                                           uint32_t count, uint32_t max_rt_w, uint32_t max_rt_h,
++                                           bool scissor_only) {
+     if (!pls || count == 0u || count > 16u) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+@@ -3931,7 +3932,7 @@ NmEmitStatus emit_viewports_scissors_state(IbWriter &writer, const NmViewportSci
+             contiguous_from_zero = false;
+         }
+         const bool empty_vp = (pl.width == 0.0f || pl.height == 0.0f);
+-        if (!empty_vp) {
++        if (!empty_vp && !scissor_only) {
+             const float xscale = pl.width * 0.5f;
+             const float xoffset = pl.origin_x + xscale;
+             const float yscale = -pl.height * 0.5f;
+@@ -3961,6 +3962,43 @@ NmEmitStatus emit_viewports_scissors_state(IbWriter &writer, const NmViewportSci
+         }
+     }
+ 
++    auto emit_screen_scissors = [&]() -> NmEmitStatus {
++        // 4. GRAS_SC_SCREEN_SCISSOR[idx].{TL,BR} via PKT4 (matching golden sub3.txt:3511 and
++        //    Mesa tu6_emit_scissor empty scissor encoding TL=(1,1), BR=(0,0)).
++        auto encode_screen_scissor = [](const NmViewportScissorPayload &pl, uint32_t idx,
++                                        uint32_t &out_reg, uint32_t &out_tl, uint32_t &out_br) {
++            const bool empty = (pl.scissor_w == 0u || pl.scissor_h == 0u);
++            const uint32_t sx0 = empty ? 1u : pl.scissor_x;
++            const uint32_t sy0 = empty ? 1u : pl.scissor_y;
++            const uint32_t sx1 = empty ? 0u : (pl.scissor_x + pl.scissor_w - 1u);
++            const uint32_t sy1 = empty ? 0u : (pl.scissor_y + pl.scissor_h - 1u);
++            const auto sc_tl = GRAS_SC_SCREEN_SCISSOR_TL(A7XX, idx, .x = sx0, .y = sy0);
++            const auto sc_br = GRAS_SC_SCREEN_SCISSOR_BR(A7XX, idx, .x = sx1, .y = sy1);
++            out_reg = sc_tl.reg;
++            out_tl = static_cast<uint32_t>(sc_tl.value);
++            out_br = static_cast<uint32_t>(sc_br.value);
++        };
++        if (contiguous_from_zero) {
++            uint32_t sc_words[32]{};
++            for (uint32_t i = 0; i < count; ++i) {
++                uint32_t reg = 0u;
++                encode_screen_scissor(pls[i], i, reg, sc_words[i * 2u], sc_words[i * 2u + 1u]);
++            }
++            const auto sc0 = GRAS_SC_SCREEN_SCISSOR_TL(A7XX, 0, .x = 0, .y = 0);
++            return writer.emit_pkt4(sc0.reg, sc_words, count * 2u);
++        }
++        for (uint32_t i = 0; i < count; ++i) {
++            uint32_t reg = 0u;
++            uint32_t pair[2] = {};
++            encode_screen_scissor(pls[i], pls[i].viewport_index, reg, pair[0], pair[1]);
++            const NmEmitStatus st = writer.emit_pkt4(reg, pair, 2u);
++            if (st != NM_EMIT_OK) return st;
++        }
++        return NM_EMIT_OK;
++    };
++    // The scissor alone is what changes between the draws of Core Animation.
++    if (scissor_only) return emit_screen_scissors();
++
+     std::pair<uint32_t, uint32_t> bunch[164];
+     size_t bunch_n = 0;
+ 
+@@ -4053,38 +4091,7 @@ NmEmitStatus emit_viewports_scissors_state(IbWriter &writer, const NmViewportSci
+     NmEmitStatus st = writer.emit_context_reg_bunch(bunch, bunch_n);
+     if (st != NM_EMIT_OK) return st;
+ 
+-    // 4. GRAS_SC_SCREEN_SCISSOR[idx].{TL,BR} via PKT4 (matching golden sub3.txt:3511 and
+-    //    Mesa tu6_emit_scissor empty scissor encoding TL=(1,1), BR=(0,0)).
+-    auto encode_screen_scissor = [](const NmViewportScissorPayload &pl, uint32_t idx,
+-                                    uint32_t &out_reg, uint32_t &out_tl, uint32_t &out_br) {
+-        const bool empty = (pl.scissor_w == 0u || pl.scissor_h == 0u);
+-        const uint32_t sx0 = empty ? 1u : pl.scissor_x;
+-        const uint32_t sy0 = empty ? 1u : pl.scissor_y;
+-        const uint32_t sx1 = empty ? 0u : (pl.scissor_x + pl.scissor_w - 1u);
+-        const uint32_t sy1 = empty ? 0u : (pl.scissor_y + pl.scissor_h - 1u);
+-        const auto sc_tl = GRAS_SC_SCREEN_SCISSOR_TL(A7XX, idx, .x = sx0, .y = sy0);
+-        const auto sc_br = GRAS_SC_SCREEN_SCISSOR_BR(A7XX, idx, .x = sx1, .y = sy1);
+-        out_reg = sc_tl.reg;
+-        out_tl = static_cast<uint32_t>(sc_tl.value);
+-        out_br = static_cast<uint32_t>(sc_br.value);
+-    };
+-    if (contiguous_from_zero) {
+-        uint32_t sc_words[32]{};
+-        for (uint32_t i = 0; i < count; ++i) {
+-            uint32_t reg = 0u;
+-            encode_screen_scissor(pls[i], i, reg, sc_words[i * 2u], sc_words[i * 2u + 1u]);
+-        }
+-        const auto sc0 = GRAS_SC_SCREEN_SCISSOR_TL(A7XX, 0, .x = 0, .y = 0);
+-        return writer.emit_pkt4(sc0.reg, sc_words, count * 2u);
+-    }
+-    for (uint32_t i = 0; i < count; ++i) {
+-        uint32_t reg = 0u;
+-        uint32_t pair[2] = {};
+-        encode_screen_scissor(pls[i], pls[i].viewport_index, reg, pair[0], pair[1]);
+-        st = writer.emit_pkt4(reg, pair, 2u);
+-        if (st != NM_EMIT_OK) return st;
+-    }
+-    return NM_EMIT_OK;
++    return emit_screen_scissors();
+ }
+ 
+ NmEmitStatus emit_viewport_scissor_state(IbWriter &writer, const NmViewportScissorPayload &pl) {

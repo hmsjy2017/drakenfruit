@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 16:26:41 +0000
+Subject: [PATCH 07/35] Late Z for a discard with neither depth test nor
+ depth/stencil writes: the GPU hangs otherwise
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/src/sysmem_3d.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index 908433b..8a5f0d4 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -4654,8 +4654,8 @@ NmEmitStatus emit_sysmem_lrz_update_for_draw(IbWriter &writer, NmSysmemLrzState
+             want_z_mode = A6XX_LATE_Z;
+         } else if (fs_kill) {
+             const bool z_always_or_never =
+-                z_test && (ds.depth_compare_func == NM_COMPARE_ALWAYS ||
+-                           ds.depth_compare_func == NM_COMPARE_NEVER);
++                !z_test || ds.depth_compare_func == NM_COMPARE_ALWAYS ||
++                ds.depth_compare_func == NM_COMPARE_NEVER;
+             if (!lrz.has_depth_plane || !ds_test_enable || f_on_dfail || b_on_dfail ||
+                 lrz.pipe_sample_shading || (!z_write && !sten_writes && z_always_or_never)) {
+                 want_z_mode = A6XX_LATE_Z;

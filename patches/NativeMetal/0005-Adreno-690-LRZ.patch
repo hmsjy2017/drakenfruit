@@ -1,0 +1,148 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:31:17 +0000
+Subject: [PATCH 05/35] Adreno 690: LRZ
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/src/sysmem_3d.cpp | 59 ++++++++++++++++++----------------
+ 1 file changed, 31 insertions(+), 28 deletions(-)
+
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index 945860e..e15274f 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -4237,6 +4237,21 @@ NmEmitStatus emit_blend_color_state(IbWriter &writer, float r, float g, float b,
+ // and with the exact per-pass dirty mask before replaying body_batch on GMEM tiles k >= 1 so
+ // late-pass stencil/depth/blend-color/depth-bias/cull/winding/viewport/scissor/prefetch state
+ // NEVER leaks into Draw #1 of subsequent tiles while adding 0 dwords/tile for untouched categories.
++// GRAS_LRZ_CNTL2: DISABLE_ON_WRONG_DIR | FC_ENABLE. A6xx has both in GRAS_LRZ_CNTL.
++static constexpr uint32_t kLrzTrackAndFastClear = 3u;
++
++static NmEmitStatus emit_lrz_cntl(IbWriter &writer, uint64_t cntl, uint32_t cntl2) {
++#if NM_A6XX
++    return writer.emit_reg32(GRAS_LRZ_CNTL(
++        A6XX, .fc_enable = (cntl2 & 2u) != 0u, .disable_on_wrong_dir = (cntl2 & 1u) != 0u,
++        .dword = static_cast<uint32_t>(cntl)));
++#else
++    NmEmitStatus st = writer.emit_reg32(GRAS_LRZ_CNTL(A7XX, .dword = static_cast<uint32_t>(cntl)));
++    if (st != NM_EMIT_OK) return st;
++    return writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .dword = cntl2));
++#endif
++}
++
+ NmEmitStatus emit_metal_default_dynamic_state(IbWriter &writer, uint32_t render_w, uint32_t render_h,
+                                               uint32_t reset_mask) {
+     NmEmitStatus st = NM_EMIT_OK;
+@@ -4283,9 +4298,7 @@ NmEmitStatus emit_metal_default_dynamic_state(IbWriter &writer, uint32_t render_
+     if (reset_mask == NM_DYN_RESET_ALL) {
+         // Ensure LRZ starts explicitly disabled at every render pass begin (both GMEM and Sysmem)
+         // since GRAS_LRZ_CNTL / RB_LRZ_CNTL are managed dynamically outside precompiled PSO SDS.
+-        st = writer.emit_reg32(GRAS_LRZ_CNTL(A7XX, .enable = false));
+-        if (st != NM_EMIT_OK) return st;
+-        st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .dword = 0u));
++        st = emit_lrz_cntl(writer, GRAS_LRZ_CNTL(A7XX, .enable = false).value, 0u);
+         if (st != NM_EMIT_OK) return st;
+         st = writer.emit_reg32(A6XX_RB_LRZ_CNTL(.enable = false));
+         if (st != NM_EMIT_OK) return st;
+@@ -4294,9 +4307,7 @@ NmEmitStatus emit_metal_default_dynamic_state(IbWriter &writer, uint32_t render_
+ }
+ 
+ NmEmitStatus emit_sysmem_lrz_clear_event_only(IbWriter &writer) {
+-    NmEmitStatus st = writer.emit_reg32(GRAS_LRZ_CNTL(A7XX, .enable = true));
+-    if (st != NM_EMIT_OK) return st;
+-    st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .disable_on_wrong_dir = true, .fc_enable = true));
++    NmEmitStatus st = emit_lrz_cntl(writer, GRAS_LRZ_CNTL(A7XX, .enable = true).value, kLrzTrackAndFastClear);
+     if (st != NM_EMIT_OK) return st;
+     const auto ev_clr = CP_EVENT_WRITE7_0(
+         .event = LRZ_CLEAR, .write_src = EV_WRITE_USER_32B, .write_dst = EV_DST_RAM);
+@@ -4328,6 +4339,13 @@ NmEmitStatus emit_sysmem_lrz_begin(IbWriter &writer, uint64_t lrz_scratch_va,
+     if (is_reuse && ds.load_action != NM_LOAD_ACTION_LOAD) {
+         return NM_EMIT_OK;
+     }
++#if NM_A6XX
++    // Fast clear knows only these two values here.
++    const float clear_depth = std::bit_cast<float>(is_reuse ? saved_clear_depth_bits : ds.clear_value[0]);
++    if (clear_depth != 0.0f && clear_depth != 1.0f) {
++        return NM_EMIT_OK;
++    }
++#endif
+     const enum a6xx_depth_format dfmt = map_depth_format(ds.pixel_format);
+     if (dfmt == DEPTH6_NONE) {
+         return NM_EMIT_OK;
+@@ -4343,7 +4361,7 @@ NmEmitStatus emit_sysmem_lrz_begin(IbWriter &writer, uint64_t lrz_scratch_va,
+     const uint32_t nbx = (blk_w + 15u) / 16u;
+     const uint32_t nby = (blk_h + 3u) / 4u;
+     const uint32_t lrz_fc_bytes = (nbx * nby + 7u) / 8u;
+-    if (lrz_fc_bytes == 0u || lrz_fc_bytes > 1024u) {
++    if (lrz_fc_bytes == 0u || lrz_fc_bytes > (NM_A6XX ? 512u : 1024u)) {
+         return NM_EMIT_OK;
+     }
+     const uint32_t lrz_pitch = (blk_w + 31u) & ~31u;
+@@ -4389,9 +4407,7 @@ NmEmitStatus emit_sysmem_lrz_begin(IbWriter &writer, uint64_t lrz_scratch_va,
+ 
+     if (!is_reuse) {
+         if (!defer_lrz_clear_event) {
+-            st = writer.emit_reg32(GRAS_LRZ_CNTL(A7XX, .enable = true));
+-            if (st != NM_EMIT_OK) return st;
+-            st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .disable_on_wrong_dir = true, .fc_enable = true));
++            st = emit_lrz_cntl(writer, GRAS_LRZ_CNTL(A7XX, .enable = true).value, kLrzTrackAndFastClear);
+             if (st != NM_EMIT_OK) return st;
+         }
+         st = writer.emit_reg32(GRAS_LRZ_DEPTH_CLEAR(
+@@ -4604,14 +4620,9 @@ NmEmitStatus emit_sysmem_lrz_update_for_draw(IbWriter &writer, NmSysmemLrzState
+                 .dir_write = sDisableLrzV126 ? true : z_write,
+                 .z_func = hw_zfunc,
+             );
+-            const auto g_cntl2 = GRAS_LRZ_CNTL2(
+-                A7XX,
+-                .disable_on_wrong_dir = true,
+-                .fc_enable = true,
+-            );
+             const auto r_cntl = A6XX_RB_LRZ_CNTL(.enable = true);
+             cntl_val = static_cast<uint32_t>(g_cntl.value);
+-            cntl2_val = static_cast<uint32_t>(g_cntl2.value);
++            cntl2_val = kLrzTrackAndFastClear;
+             rb_val = static_cast<uint32_t>(r_cntl.value);
+         }
+     } else if (do_lrz && lrz.valid && z_write) {
+@@ -4665,9 +4676,7 @@ NmEmitStatus emit_sysmem_lrz_update_for_draw(IbWriter &writer, NmSysmemLrzState
+     lrz.last_gras_lrz_cntl2 = cntl2_val;
+     lrz.last_rb_lrz_cntl = rb_val;
+ 
+-    NmEmitStatus st = writer.emit_reg32(GRAS_LRZ_CNTL(A7XX, .dword = cntl_val));
+-    if (st != NM_EMIT_OK) return st;
+-    st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .dword = cntl2_val));
++    NmEmitStatus st = emit_lrz_cntl(writer, GRAS_LRZ_CNTL(A7XX, .dword = cntl_val).value, cntl2_val);
+     if (st != NM_EMIT_OK) return st;
+     return writer.emit_reg32(A6XX_RB_LRZ_CNTL(.dword = rb_val));
+ }
+@@ -4683,25 +4692,19 @@ NmEmitStatus emit_sysmem_lrz_end(IbWriter &writer, NmSysmemLrzState &lrz) {
+     if (flush_for_reuse) {
+         // Exact Mesa tu_lrz_tiling_end (tu_lrz.cc:795-800): keep enable + fc_enable + disable_on_wrong_dir
+         // set during LRZ_FLUSH_INVALIDATE so HW writes out fast-clear + direction metadata to DDR!
+-        st = writer.emit_reg32(GRAS_LRZ_CNTL(A7XX, .enable = true));
+-        if (st != NM_EMIT_OK) return st;
+-        st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .disable_on_wrong_dir = true, .fc_enable = true));
++        st = emit_lrz_cntl(writer, GRAS_LRZ_CNTL(A7XX, .enable = true).value, kLrzTrackAndFastClear);
+         if (st != NM_EMIT_OK) return st;
+         const auto ev_flush = CP_EVENT_WRITE7_0(
+             .event = LRZ_FLUSH_INVALIDATE, .write_src = EV_WRITE_USER_32B, .write_dst = EV_DST_RAM);
+         const uint32_t w_flush = static_cast<uint32_t>(ev_flush.value);
+         st = writer.emit_pkt7(CP_EVENT_WRITE7, &w_flush, 1);
+         if (st != NM_EMIT_OK) return st;
+-        st = writer.emit_reg32(GRAS_LRZ_CNTL(A7XX, .enable = false));
+-        if (st != NM_EMIT_OK) return st;
+-        st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .dword = 0u));
++        st = emit_lrz_cntl(writer, GRAS_LRZ_CNTL(A7XX, .enable = false).value, 0u);
+         if (st != NM_EMIT_OK) return st;
+         return writer.emit_reg32(A6XX_RB_LRZ_CNTL(.enable = false));
+     }
+     lrz.valid = false;
+-    st = writer.emit_reg32(GRAS_LRZ_CNTL(A7XX, .enable = false));
+-    if (st != NM_EMIT_OK) return st;
+-    st = writer.emit_reg32(GRAS_LRZ_CNTL2(A7XX, .dword = 0u));
++    st = emit_lrz_cntl(writer, GRAS_LRZ_CNTL(A7XX, .enable = false).value, 0u);
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_reg32(A6XX_RB_LRZ_CNTL(.enable = false));
+     if (st != NM_EMIT_OK) return st;

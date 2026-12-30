@@ -1,0 +1,248 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:13:58 +0000
+Subject: [PATCH 02/35] Adreno 690: port the GMEM path
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/include/pm4_a740/gmem_a740.h     | 12 ++--
+ cpp/pm4-a740/include/pm4_a740/ib_writer.hpp   |  8 ++-
+ cpp/pm4-a740/src/gmem_a740.cpp                | 55 +++++++++++++++----
+ cpp/pm4-a740/src/ib_writer.cpp                |  2 +-
+ rust/metal-plan/src/layout.rs                 |  8 +--
+ .../include/native_metal/resource_contract.h  |  2 +-
+ 6 files changed, 64 insertions(+), 23 deletions(-)
+
+diff --git a/cpp/pm4-a740/include/pm4_a740/gmem_a740.h b/cpp/pm4-a740/include/pm4_a740/gmem_a740.h
+index dfcd3af..6058106 100644
+--- a/cpp/pm4-a740/include/pm4_a740/gmem_a740.h
++++ b/cpp/pm4-a740/include/pm4_a740/gmem_a740.h
+@@ -19,8 +19,12 @@ extern "C" {
+ #endif
+ 
+ #define NM_A740_GMEM_TOTAL_BYTES        UINT32_C(0x00300000) /* 3 MiB */
++#if NM_A6XX
++#define NM_A740_GMEM_COLOR_CCU_OFFSET   NM_A690_GMEM_CCU_OFFSET
++#else
+ #define NM_A740_GMEM_COLOR_CCU_OFFSET   UINT32_C(0x002F4000) /* 3 MiB - 6 * 8 KiB */
+-#define NM_A740_GMEM_USABLE_BYTES       UINT32_C(0x002F4000)
++#endif
++#define NM_A740_GMEM_USABLE_BYTES       NM_A740_GMEM_COLOR_CCU_OFFSET
+ /* Adreno 750 (0x43051401, a7xx_gen3, has_gmem_vpc_attr_buf = true):
+  *   - GMEM VPC attr buf: 6 * 0xC000 = 0x48000 @ 0x2B8000..0x300000
+  *   - GMEM color CCU carveout: 6 * 8 KiB = 0xC000 @ 0x2AC000..0x2B8000
+@@ -33,10 +37,10 @@ extern "C" {
+ #define NM_A750_GMEM_USABLE_BYTES       UINT32_C(0x002AC000)
+ #define NM_A750_SYSMEM_VPC_ATTR_SIZE    UINT32_C(0x00020000)
+ #define NM_A750_SYSMEM_VPC_ATTR_OFFSET  UINT32_C(0x001E0000)
+-#define NM_A740_TILE_ALIGN_W            UINT32_C(96)
++#define NM_A740_TILE_ALIGN_W            (NM_A6XX ? UINT32_C(64) : UINT32_C(96))
+ #define NM_A740_TILE_ALIGN_H            UINT32_C(32)
+-#define NM_A740_TILE_MAX_W              UINT32_C(2016)
+-#define NM_A740_TILE_MAX_H              UINT32_C(2032)
++#define NM_A740_TILE_MAX_W              (NM_A6XX ? UINT32_C(1024) : UINT32_C(2016))
++#define NM_A740_TILE_MAX_H              (NM_A6XX ? UINT32_C(1024) : UINT32_C(2032))
+ #define NM_A740_GMEM_ALIGN_W            UINT32_C(16)
+ #define NM_A740_GMEM_ALIGN_H            UINT32_C(4)
+ #define NM_A740_GMEM_MAX_TILES          UINT32_C(256)
+diff --git a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+index 4c1aca7..6e1ca6a 100644
+--- a/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
++++ b/cpp/pm4-a740/include/pm4_a740/ib_writer.hpp
+@@ -430,8 +430,9 @@ public:
+ #endif
+     NM_PM4_ALWAYS_INLINE NmEmitStatus emit_pkt7(enum adreno_pm4_type3_packets opcode, const uint32_t *payload, uint32_t count) {
+ #if NM_A6XX
+-        // One CP thread and no CCHE.
+-        if (opcode == CP_THREAD_CONTROL || opcode == CP_CCHE_INVALIDATE) return NM_EMIT_OK;
++        // One CP thread; no CCHE, the texture caches are invalidated together with UCHE.
++        if (opcode == CP_THREAD_CONTROL) return NM_EMIT_OK;
++        if (opcode == CP_CCHE_INVALIDATE) return emit_a6xx_event(CACHE_INVALIDATE7);
+ #endif
+         if (__builtin_expect(count > 0x3FFFu || (count > 0u && !payload), 0)) {
+             return NM_EMIT_ERR_INVALID_ARGUMENT;
+@@ -931,6 +932,9 @@ NmEmitStatus emit_sysmem_render_pass_begin_mrt(IbWriter &writer, const NmRenderP
+                                                const NmRenderPassAttachmentDesc *sep_stencil = nullptr,
+                                                bool pass_has_draws = true);
+ NmEmitStatus emit_sysmem_render_pass_end(IbWriter &writer);
++#if NM_A6XX
++struct fd_reg_pair a6xx_render_cntl(const bool (&color_ubwc)[8], bool depth_ubwc);
++#endif
+ NmEmitStatus emit_sysmem_msaa_resolve(IbWriter &writer,
+                                       const NmRenderPassAttachmentDesc &src_msaa,
+                                       const NmRenderPassAttachmentDesc &dst_1x,
+diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
+index 54bd9d0..4010598 100644
+--- a/cpp/pm4-a740/src/gmem_a740.cpp
++++ b/cpp/pm4-a740/src/gmem_a740.cpp
+@@ -847,7 +847,7 @@ NmEmitStatus emit_resolve_clear(nm::pm4::IbWriter &writer,
+     st = writer.emit_reg32(A6XX_RB_RESOLVE_OPERATION(
+         .type = BLIT_EVENT_CLEAR,
+         .clear_mask = 0xFu,
+-        .buffer_id = buffer_id,
++        .buffer_id = NM_A6XX ? 0u : buffer_id,
+     ));
+     if (st != NM_EMIT_OK) return st;
+ 
+@@ -1009,7 +1009,7 @@ NmEmitStatus emit_resolve_mem_blit(nm::pm4::IbWriter &writer,
+         .sample_0 = is_ds || is_pure_int,
+         .depth = is_ds,
+         .clear_mask = 0u,
+-        .buffer_id = buffer_id,
++        .buffer_id = NM_A6XX ? 0u : buffer_id,
+     ));
+     if (st != NM_EMIT_OK) return st;
+ 
+@@ -1742,6 +1742,12 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+     const auto hw_samples = map_gmem_samples(rp.sample_count ? rp.sample_count : 1u, msaa_disable);
+ 
+     if (!skip_ccu_setup) {
++#if NM_A6XX
++        st = writer.emit_pkt7(CP_WAIT_FOR_IDLE, nullptr, 0);
++        if (st != NM_EMIT_OK) return st;
++        st = writer.emit_a6xx_ccu_cntl(true);
++        if (st != NM_EMIT_OK) return st;
++#else
+         if (!writer.ccu_cntl_emitted()) {
+             const auto ccu_cntl = RB_CCU_CNTL(
+                 A7XX,
+@@ -1772,6 +1778,7 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+         );
+         st = writer.emit_reg32(ccu_cache);
+         if (st != NM_EMIT_OK) return st;
++#endif
+     }
+ 
+     // Under Adreno 750 Concurrent Binning, switch to BOTH threads AFTER BR-only CCU setup so
+@@ -1808,12 +1815,21 @@ NmEmitStatus emit_gmem_pass_preamble(IbWriter &writer,
+     st = writer.emit_pkt7(CP_SKIP_IB2_ENABLE_LOCAL, &skip_ib2_off, 1);
+     if (st != NM_EMIT_OK) return st;
+ 
++#if NM_A6XX
++    bool color_is_ubwc[8]{};
++    for (uint32_t i = 0; i < rp.color_count; ++i) {
++        color_is_ubwc[i] = rp.colors[i].layout == NM_LAYOUT_UBWC_4 && rp.colors[i].va != 0ULL;
++    }
++    const auto rb_render = a6xx_render_cntl(color_is_ubwc, rp.has_depth_stencil &&
++        rp.depth_stencil.layout == NM_LAYOUT_UBWC_4 && rp.depth_stencil.va != 0ULL);
++#else
+     const auto rb_render = RB_RENDER_CNTL(
+         A7XX,
+         .fs_disable = false,
+         .raster_mode = TYPE_TILED,
+         .raster_direction = LR_TB,
+     );
++#endif
+     const auto gras_render_init = GRAS_SU_RENDER_CNTL(A7XX, .fs_disable = false);
+     const auto sp_render_init = SP_RENDER_CNTL(A7XX, .fs_disable = false);
+     const auto fb_prim_mode =
+@@ -2340,6 +2356,19 @@ NmEmitStatus emit_gmem_vsc_pseudo_regs(IbWriter &writer, uint64_t vsc_bo_va, con
+     const uint64_t prim_base = vsc_bo_va + prim_off;
+     const uint64_t draw_base = vsc_bo_va + draw_off;
+     const uint64_t size_base = vsc_bo_va + size_off;
++#if NM_A6XX
++    const std::pair<uint32_t, uint64_t> bases[3] = {
++        {REG_A6XX_VSC_SIZE_BASE, size_base},
++        {REG_A6XX_VSC_PIPE_DATA_PRIM_BASE, prim_base},
++        {REG_A6XX_VSC_PIPE_DATA_DRAW_BASE, draw_base},
++    };
++    for (const auto &b : bases) {
++        const uint32_t words[2] = {static_cast<uint32_t>(b.second), static_cast<uint32_t>(b.second >> 32u)};
++        const NmEmitStatus st = writer.emit_pkt4(b.first, words, 2);
++        if (st != NM_EMIT_OK) return st;
++    }
++    return NM_EMIT_OK;
++#endif
+     const uint32_t pseudo_pkt[9] = {
+         A6XX_CP_SET_PSEUDO_REG__0_PSEUDO_REG(VSC_PIPE_DATA_DRAW_BASE),
+         static_cast<uint32_t>(draw_base & 0xFFFFFFFFu),
+@@ -3619,15 +3648,6 @@ NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {
+ 
+     // 3. Restore canonical SYSMEM bin/window/CCU state so any subsequent Sysmem pass or A2D blit
+     //    never inherits stale GMEM tile offsets or BINW/BINH.
+-    const auto ccu_sys = RB_CCU_CACHE_CNTL(
+-        A7XX,
+-        .depth_offset_hi = 0,
+-        .color_offset_hi = 0,
+-        .depth_cache_size = CCU_CACHE_SIZE_FULL,
+-        .depth_offset = 0,
+-        .color_cache_size = CCU_CACHE_SIZE_FULL,
+-        .color_offset = 0x180000u,
+-    );
+     const auto buf_sys = RB_BUFFER_CNTL(
+         A7XX,
+         .z_sysmem = true,
+@@ -3665,7 +3685,20 @@ NmEmitStatus emit_gmem_pass_epilogue(IbWriter &writer) {
+     const auto tpl_wo = A6XX_TPL1_WINDOW_OFFSET(.x = 0, .y = 0);
+     const auto tpla_wo = TPL1_A2D_WINDOW_OFFSET(A7XX, .x = 0, .y = 0);
+ 
++#if NM_A6XX
++    st = writer.emit_a6xx_ccu_cntl(false);
++#else
++    const auto ccu_sys = RB_CCU_CACHE_CNTL(
++        A7XX,
++        .depth_offset_hi = 0,
++        .color_offset_hi = 0,
++        .depth_cache_size = CCU_CACHE_SIZE_FULL,
++        .depth_offset = 0,
++        .color_cache_size = CCU_CACHE_SIZE_FULL,
++        .color_offset = 0x180000u,
++    );
+     st = writer.emit_reg32(ccu_sys);
++#endif
+     if (st != NM_EMIT_OK) return st;
+     st = writer.emit_a750_vpc_attr_buf(false);
+     if (st != NM_EMIT_OK) return st;
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index ad59e33..35bcd60 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -1657,7 +1657,7 @@ NmEmitStatus IbWriter::emit_a740_barrier_ex(bool flush_writes, bool invalidate_r
+         // bits 2/3/4): textures are NEVER read through Adreno's Constant Cache (CCHE), only via
+         // TP L1 -> UCHE L2, so WFI alone ensures coherency without flushing CCHE!
+         const bool pure_tex_no_cche =
+-            !is_explicit_untracked &&
++            !NM_A6XX && !is_explicit_untracked &&
+             ((resource_hints & 32u) != 0u) && ((resource_hints & (4u | 8u | 16u)) == 0u);
+         if (barrier_wfi_done_ && (pure_tex_no_cche || barrier_cche_invalidated_)) {
+             return maybe_emit_bv_wait_for_br(dst_stages);
+diff --git a/rust/metal-plan/src/layout.rs b/rust/metal-plan/src/layout.rs
+index a5be5f6..5c3771b 100644
+--- a/rust/metal-plan/src/layout.rs
++++ b/rust/metal-plan/src/layout.rs
+@@ -10,7 +10,7 @@ use native_metal_schema::{
+ 
+ /// Adreno 740 (`0x43050a01`, FD740) / Adreno 750 (`0x43051401`, FD750) GMEM hardware constants
+ /// locked to Mesa `85fda3b36405` (`freedreno_devices.py`, `tu_pass.cc:748-835`, `fd6_gmem_cache.h`).
+-pub const ADRENO740_GMEM_USABLE_BYTES: u32 = 0x002F_4000; // 3 MiB - 48 KiB color CCU @ 0x2F4000
++pub const ADRENO740_GMEM_USABLE_BYTES: u32 = 0x003E_0000; // Adreno 690: NM_A690_GMEM_CCU_OFFSET
+ pub const ADRENO750_GMEM_USABLE_BYTES: u32 = 0x002A_C000; // 3 MiB - 6*48 KiB VPC attr buf - 48 KiB color CCU
+ 
+ #[inline]
+@@ -21,10 +21,10 @@ pub const fn gmem_usable_bytes_for_chip(chip_id: u32) -> u32 {
+         ADRENO740_GMEM_USABLE_BYTES
+     }
+ }
+-pub const ADRENO740_TILE_ALIGN_W: u32 = 96;
++pub const ADRENO740_TILE_ALIGN_W: u32 = 64;
+ pub const ADRENO740_TILE_ALIGN_H: u32 = 32;
+-pub const ADRENO740_TILE_MAX_W: u32 = 2016;
+-pub const ADRENO740_TILE_MAX_H: u32 = 2032;
++pub const ADRENO740_TILE_MAX_W: u32 = 1024;
++pub const ADRENO740_TILE_MAX_H: u32 = 1024;
+ pub const ADRENO740_GMEM_ALIGN_W: u32 = 16;
+ pub const ADRENO740_GMEM_ALIGN_H: u32 = 4;
+ pub const ADRENO740_GMEM_MAX_TILES: u32 = 256;
+diff --git a/schema/include/native_metal/resource_contract.h b/schema/include/native_metal/resource_contract.h
+index 07d6c11..edc6100 100644
+--- a/schema/include/native_metal/resource_contract.h
++++ b/schema/include/native_metal/resource_contract.h
+@@ -19,7 +19,7 @@ extern "C" {
+ #ifndef NM_A6XX
+ #define NM_A6XX 1
+ #endif
+-#define NM_ADRENO740_GMEM_BASE            UINT64_C(0x0000000001000000)
++#define NM_ADRENO740_GMEM_BASE            (NM_A6XX ? UINT64_C(0) : UINT64_C(0x0000000001000000))
+ #define NM_ADRENO740_GMEM_BYTES           UINT32_C(3145728)
+ #define NM_ADRENO740_VA_START             UINT64_C(0x0000000100000000)
+ #define NM_ADRENO740_VA_SIZE              UINT64_C(0x0000ffff00000000)

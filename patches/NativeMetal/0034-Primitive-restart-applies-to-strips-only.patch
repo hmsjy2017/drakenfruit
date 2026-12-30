@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 06:15:18 +0000
+Subject: [PATCH 34/35] Primitive restart applies to strips only
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/src/emitter.cpp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 8ec78c8..e7fa433 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -3770,6 +3770,10 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                     rs = ensure_oq_open_for_draw(dst_writer);
+                     if (rs != NM_EMIT_OK) return rs;
+                 }
++                // Apple GPUs restart strips only: in a list the index is an ordinary vertex.
++                if (!pr_has_custom && (prim_type <= NM_PRIM_LINE_LIST || prim_type == NM_PRIM_TRIANGLE_LIST)) {
++                    pr_enable = false;
++                }
+                 const bool is_u32 = (idx_type == NM_INDEX_TYPE_UINT32);
+                 const uint32_t eff_pr_idx = pr_enable
+                     ? (pr_has_custom
+@@ -3925,6 +3929,10 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                 // once in IB1 before VSC-BIN/tile 0 instead of stalling PFP on ME inside every tile!
+                 const bool need_wfm = !record_only && !pstate.indirect_wfm_done;
+                 pstate.indirect_wfm_done = true;
++                // Apple GPUs restart strips only: in a list the index is an ordinary vertex.
++                if (!pr_has_custom && (prim_type <= NM_PRIM_LINE_LIST || prim_type == NM_PRIM_TRIANGLE_LIST)) {
++                    pr_enable = false;
++                }
+                 const bool is_u32 = (idx_type == NM_INDEX_TYPE_UINT32);
+                 const uint32_t eff_pr_idx = pr_enable
+                     ? (pr_has_custom

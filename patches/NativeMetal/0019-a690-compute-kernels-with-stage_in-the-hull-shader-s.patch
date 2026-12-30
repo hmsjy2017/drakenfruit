@@ -1,0 +1,339 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 21:17:18 +0000
+Subject: [PATCH 19/35] a690: compute kernels with stage_in; the hull shader's
+ input map covers every slot
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../include/air_to_nir/air_module.hpp         |  2 +
+ .../include/air_to_nir/air_to_nir_cabi.h      | 12 +++-
+ cpp/air-to-nir/src/air_metadata.cpp           |  6 ++
+ cpp/air-to-nir/src/air_tess.inc               | 50 +++++++++++++++--
+ cpp/air-to-nir/src/air_to_nir.cpp             | 11 +++-
+ cpp/pm4-a740/src/sysmem_3d.cpp                |  6 +-
+ .../NativeAdrenoMetalV2.mm                    | 55 +++++++++++++++++--
+ 7 files changed, 126 insertions(+), 16 deletions(-)
+
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_module.hpp b/cpp/air-to-nir/include/air_to_nir/air_module.hpp
+index 64d609c..f16ae3e 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_module.hpp
++++ b/cpp/air-to-nir/include/air_to_nir/air_module.hpp
+@@ -235,6 +235,8 @@ enum class AirArgKind : uint8_t {
+     ThreadsPerQuadgroup,
+     QuadgroupsPerThreadgroup,
+     GridSize,
++    StageInOrigin,
++    StageInSize,
+     LayerId,
+     ViewportIndex,
+     PrimitiveId,
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+index 518379b..f9a48e1 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+@@ -195,19 +195,21 @@ typedef enum NmAirPatchDomain {
+     NM_AIR_PATCH_QUAD     = 2,
+ } NmAirPatchDomain;
+ 
+-/* How a post-tessellation vertex function fetches its attributes: there is no vertex fetch in that stage. */
++/* How a post-tessellation vertex function or a kernel fetches its attributes: there is no vertex fetch in those stages. */
+ typedef struct NmAirTessAttr {
+     uint32_t offset;
+     uint16_t rate;    /* instances per element, 0 = constant */
+     uint8_t  format;  /* NM_VTX_FMT_* */
+     uint8_t  buffer;
+-    uint8_t  step;    /* MTLVertexStepFunction */
++    uint8_t  step;    /* MTLVertexStepFunction, MTLStepFunction */
+     uint8_t  pad[3];
++    uint32_t stride;  /* kernels only */
+ } NmAirTessAttr;
+ 
+ typedef struct NmAirTessInfo {
+     NmAirTessAttr attrs[31];
+-    uint32_t      control_point_index; /* MTLTessellationControlPointIndexType */
++    uint32_t      control_point_index; /* MTLTessellationControlPointIndexType, of a kernel's index buffer too */
++    uint32_t      index_buffer;        /* kernels only */
+ } NmAirTessInfo;
+ 
+ /* Per draw parameters of a tessellated draw, NM_AIR_TESS_PARAMS_OFFSET bytes into the buffer address table. */
+@@ -222,6 +224,10 @@ typedef struct NmAirTessParams {
+     uint32_t pad;
+ } NmAirTessParams;
+ 
++/* The stage-in region of a kernel, in the same table behind the imageblock layout. */
++#define NM_AIR_STAGE_IN_REGION_OFFSET UINT32_C(400)
++#define NM_AIR_STAGE_IN_REGION_END    UINT32_C(432)
++
+ typedef struct NmAirCompileRequest {
+     /* Provide EITHER metallib_bytes (+ function_name) OR bitcode_bytes directly
+      * (or both NULL with stitched_functions for a standalone stitched entry function). */
+diff --git a/cpp/air-to-nir/src/air_metadata.cpp b/cpp/air-to-nir/src/air_metadata.cpp
+index 403521a..c1556f3 100644
+--- a/cpp/air-to-nir/src/air_metadata.cpp
++++ b/cpp/air-to-nir/src/air_metadata.cpp
+@@ -284,6 +284,12 @@ AirArgMeta parse_arg_node(const AirModule &mod, const AirMetadata &node, bool me
+             arg.kind = AirArgKind::ThreadsPerQuadgroup;
+         } else if (key == "air.quadgroups_per_threadgroup") {
+             arg.kind = AirArgKind::QuadgroupsPerThreadgroup;
++        } else if (key == "air.stage_in") {
++            arg.kind = AirArgKind::VertexInput;
++        } else if (key == "air.stage_in_grid_origin") {
++            arg.kind = AirArgKind::StageInOrigin;
++        } else if (key == "air.stage_in_grid_size") {
++            arg.kind = AirArgKind::StageInSize;
+         } else if (key == "air.threads_per_grid") {
+             arg.kind = AirArgKind::GridSize;
+         } else if (key == "air.render_target_array_index") {
+diff --git a/cpp/air-to-nir/src/air_tess.inc b/cpp/air-to-nir/src/air_tess.inc
+index ac3e559..1d7e5de 100644
+--- a/cpp/air-to-nir/src/air_tess.inc
++++ b/cpp/air-to-nir/src/air_tess.inc
+@@ -98,7 +98,43 @@
+         return nir_vec(&b_, c, 4);
+     }
+ 
+-    // Attribute `arg` of the patch, or of its control point `point`, as a value of type `tid`.
++    nir_def *stage_in_region(bool size) {
++        stage_in_region_ = true;
++        return tess_param(NM_AIR_STAGE_IN_REGION_OFFSET + (size ? 16u : 0u), 3);
++    }
++
++    // The element of a kernel's attribute: MTLStepFunctionThreadPositionInGrid{X,Y,XIndexed,YIndexed} are 5 to 8.
++    nir_def *stage_in_element(const NmAirTessAttr &a) {
++        const uint32_t axis = (a.step - 5u) & 1u;
++        nir_def *element = nir_channel(&b_, thread_pos_in_grid(), axis);
++        if (a.rate > 1u) element = nir_udiv_imm(&b_, element, a.rate);
++        if (a.step >= 7u) {
++            const uint32_t bits = opts_.tess->control_point_index == 1u ? 16u : 32u;
++            element = nir_u2u32(&b_, tess_load(
++                nir_iadd(&b_, nir_pack_64_2x32(&b_, tess_param(opts_.tess->index_buffer * 8u, 2)),
++                         nir_u2u64(&b_, nir_imul_imm(&b_, element, bits / 8u))), 1, bits));
++            stage_in_buffer(opts_.tess->index_buffer);
++        }
++        return nir_iadd(&b_, element, nir_channel(&b_, stage_in_region(false), axis));
++    }
++
++    // The encoder only passes the addresses of buffers it finds in the reflection.
++    void stage_in_buffer(uint32_t slot) {
++        for (const NmAirBinding &b : meta_.bindings) {
++            if (b.kind == NM_AIR_BIND_BUFFER_DEVICE && b.metal_index == slot) return;
++        }
++        NmAirBinding b{};
++        b.kind = NM_AIR_BIND_BUFFER_DEVICE;
++        b.access = NM_AIR_ACCESS_READ;
++        b.metal_index = slot;
++        b.desc_set = stage_desc_set();
++        b.desc_slot = slot;
++        b.address_space = 1u;
++        std::snprintf(b.name, sizeof(b.name), "__nm_stage_in%u", slot);
++        meta_.bindings.push_back(b);
++    }
++
++    // Attribute `arg` of a kernel, of the patch, or of its control point `point`, as a value of type `tid`.
+     bool tess_attribute(const AirArgMeta &arg, uint32_t tid, nir_def *point, AirVal &out) {
+         uint32_t nc = 1, bs = 32;
+         bool fp = false;
+@@ -106,7 +142,8 @@
+             return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, "unsupported patch attribute: " + arg.arg_name);
+         }
+         out.type_id = tid;
+-        const NmAirTessAttr &a = opts_.tess->attrs[arg.location_index];
++        // A kernel is first compiled without its pipeline, only for the reflection.
++        const NmAirTessAttr a = opts_.tess ? opts_.tess->attrs[arg.location_index] : NmAirTessAttr{};
+         if (a.format == NM_VTX_FMT_NONE) {
+             out.ssa = nir_imm_zero(&b_, nc, bs);
+             return true;
+@@ -131,13 +168,18 @@
+                         nir_iadd(&b_, list, nir_u2u64(&b_, nir_imul_imm(&b_, element, bits / 8u))), 1, bits));
+                 }
+                 break;
++            case 5: case 6: case 7: case 8:
++                element = stage_in_element(a);
++                break;
+             default:
+                 break;
+         }
++        if (entry_.stage == AirStage::Compute) stage_in_buffer(a.buffer);
+         nir_def *off = nir_imm_int(&b_, static_cast<int>(a.offset));
+         if (element) {
+-            off = nir_iadd(&b_, off, nir_imul(&b_, element, tess_param(
+-                NM_AIR_TESS_PARAMS_OFFSET + offsetof(NmAirTessParams, vertex_strides) + a.buffer * 4u, 1)));
++            off = nir_iadd(&b_, off, entry_.stage == AirStage::Compute ? nir_imul_imm(&b_, element, a.stride)
++                : nir_imul(&b_, element, tess_param(
++                    NM_AIR_TESS_PARAMS_OFFSET + offsetof(NmAirTessParams, vertex_strides) + a.buffer * 4u, 1)));
+         }
+         nir_def *va = nir_iadd(&b_, nir_pack_64_2x32(&b_, tess_param(a.buffer * 8u, 2)), nir_u2u64(&b_, off));
+         nir_def *v = nir_trim_vector(&b_, tess_fetch(a.format, va), nc);
+diff --git a/cpp/air-to-nir/src/air_to_nir.cpp b/cpp/air-to-nir/src/air_to_nir.cpp
+index 8f88cb6..1b56eec 100644
+--- a/cpp/air-to-nir/src/air_to_nir.cpp
++++ b/cpp/air-to-nir/src/air_to_nir.cpp
+@@ -718,7 +718,7 @@ public:
+             // The imageblock dispatch metadata follows the buffer addresses
+             // and dynamic threadgroup offsets. Non-imageblock kernels keep
+             // the original 384-byte constant layout.
+-            vb.buffer_size = imageblock_stride_ ? 400u : 384u;
++            vb.buffer_size = stage_in_region_ ? NM_AIR_STAGE_IN_REGION_END : (imageblock_stride_ ? 400u : 384u);
+             vb.type_size = imageblock_stride_;
+             std::snprintf(vb.name, sizeof(vb.name), "%s", "__nm_buf_va_table");
+             meta_.bindings.push_back(vb);
+@@ -750,6 +750,7 @@ private:
+     const std::unordered_map<uint32_t, FuncConstBinding> *cur_func_constants_ = nullptr;
+     bool uses_buffer_va_table_ = false;
+     uint32_t imageblock_stride_ = 0;
++    bool stage_in_region_ = false;
+     int32_t mip_write_tex_index_ = -1;
+     std::vector<nir_load_const_instr *> dyn_tg_base_lcs_;
+     nir_builder b_{};
+@@ -4001,7 +4002,15 @@ private:
+                 av.ssa = cast_sysval_to_type(grid_sz, tid);
+                 break;
+             }
++            case AirArgKind::StageInOrigin:
++            case AirArgKind::StageInSize:
++                av.ssa = cast_sysval_to_type(stage_in_region(arg.kind == AirArgKind::StageInSize), tid);
++                break;
+             case AirArgKind::VertexInput: {
++                if (entry_.stage == AirStage::Compute) {
++                    if (!tess_attribute(arg, tid, nullptr, av)) return false;
++                    break;
++                }
+                 uint32_t nc = 1, bs = 32;
+                 bool fp = false;
+                 get_vec_info(tid, nc, bs, fp);
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index ef279be..12baab7 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -3417,7 +3417,9 @@ NmEmitStatus emit_render_pipeline_state_impl(IbWriter &writer, const NmRenderPip
+     const uint32_t vs_params[4] = {in_bytes, in_bytes, 0u, 0u};
+     const uint32_t hs_params[8] = {in_bytes, in_bytes, hs.output_size, 1u, param_lo, param_hi, factor_lo, factor_hi};
+     const uint32_t ds_params[8] = {0u, 0u, hs.output_size, 1u, param_lo, param_hi, factor_lo, factor_hi};
+-    const uint32_t hs_map[4] = {vs.output_loc, 0u, 0u, 0u};
++    // The hull shader looks its only input up by slot, wherever ir3 numbers that.
++    uint32_t hs_map[32];
++    std::fill(std::begin(hs_map), std::end(hs_map), vs.output_loc);
+     auto consts = [&](uint32_t stage, uint32_t vec4, uint32_t limit, const uint32_t *data, uint32_t vec4s) {
+         if (st != NM_EMIT_OK || vec4 >= limit) return;
+         vec4s = std::min(vec4s, limit - vec4);
+@@ -3425,7 +3427,7 @@ NmEmitStatus emit_render_pipeline_state_impl(IbWriter &writer, const NmRenderPip
+     };
+     consts(0u, vs.param_vec4, vs.constlen, vs_params, 1u);
+     consts(1u, hs.param_vec4, hs.constlen, hs_params, 2u);
+-    if (hs.map_vec4s) consts(1u, hs.map_vec4, hs.constlen, hs_map, 1u);
++    if (hs.map_vec4s) consts(1u, hs.map_vec4, hs.constlen, hs_map, std::min(hs.map_vec4s, 8u));
+     if (ds_param) consts(2u, ds_param - 1u, eff_vs_constlen, ds_params, 2u);
+     consts(0u, vs.imm_vec4, vs.constlen, vs.imm, vs.imm_vec4s);
+     consts(1u, hs.imm_vec4, hs.constlen, hs.imm, hs.imm_vec4s);
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 50f6e51..526bf76 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -14772,6 +14772,7 @@ struct NMV2CsTexSnap {
+     uint64_t _threadgroupMemLengths[kNMV2MaxComputeBufferSlots];
+     NSUInteger _imageblockWidth, _imageblockHeight;
+     uint32_t _blockWidth, _blockHeight, _blockBase;
++    uint32_t _stageInRegion[8]; // origin, size
+     BOOL _computePipelineDirty;
+     BOOL _csBindlessDirty;
+     BOOL _csHasEmittedBindless;
+@@ -23528,7 +23529,7 @@ static BOOL nm_v2_compile_air_function_ex(NMV2DeviceState *st, NMV2Function *fn,
+             if (b.desc_slot == NM_A740_SLOT_BUF_VA_TABLE &&
+                 strcmp(b.name, "__nm_buf_va_table") == 0) {
+                 fn->_usesBufferVaTable = YES;
+-                if (b.buffer_size == 400u) fn->_imageblockSampleBytes = b.type_size;
++                if (b.buffer_size >= 400u) fn->_imageblockSampleBytes = b.type_size;
+             }
+             if ((b.kind == NM_AIR_BIND_BUFFER_CONSTANT || b.kind == NM_AIR_BIND_ARGUMENT_BUFFER) &&
+                 b.metal_index < kNMV2MaxComputeBufferSlots) {
+@@ -23744,6 +23745,30 @@ static BOOL nm_v2_describe_tessellation(MTLRenderPipelineDescriptor *d, uint32_t
+     return YES;
+ }
+ 
++// A kernel reads its [[stage_in]] itself, so it is compiled for the descriptor of its pipeline. nil: nothing to read.
++static NMV2Function *nm_v2_function_for_stage_in(NMV2Function *src, MTLStageInputOutputDescriptor *d) {
++    NmAirTessInfo info{};
++    BOOL any = NO;
++    for (NSUInteger a = 0; d && a < 31; ++a) {
++        MTLAttributeDescriptor *ad = d.attributes[a];
++        if (!ad || ad.format == MTLAttributeFormatInvalid || ad.bufferIndex >= 31u) continue;
++        MTLBufferLayoutDescriptor *ld = d.layouts[ad.bufferIndex];
++        info.attrs[a].offset = (uint32_t)ad.offset;
++        info.attrs[a].rate = (uint16_t)ld.stepRate;
++        info.attrs[a].format = (uint8_t)nm_v2_map_vertex_format((MTLVertexFormat)ad.format); // the same numbers
++        info.attrs[a].buffer = (uint8_t)ad.bufferIndex;
++        info.attrs[a].step = (uint8_t)ld.stepFunction;
++        info.attrs[a].stride = (uint32_t)ld.stride;
++        any = YES;
++    }
++    if (!any) return nil;
++    info.control_point_index = d.indexType == MTLIndexTypeUInt16 ? 1u : 2u;
++    info.index_buffer = (uint32_t)std::min<NSUInteger>(d.indexBufferIndex, 30u);
++    NMV2Function *copy = nm_v2_clone_function_for_compile(src);
++    copy->_tessInfo = [NSData dataWithBytes:&info length:sizeof(info)];
++    return copy;
++}
++
+ static BOOL nm_v2_compile_air_function(NMV2DeviceState *st, NMV2Function *fn,
+                                        MTLFunctionConstantValues *constantValues,
+                                        MTLLinkedFunctions *linkedFunctions,
+@@ -37622,9 +37647,18 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+         _csBindlessDirty = YES;
+     }
+ }
+-- (void)setStageInRegion:(MTLRegion)region { (void)region; }
++- (void)setStageInRegion:(MTLRegion)region {
++    const uint32_t r[8] = {(uint32_t)region.origin.x, (uint32_t)region.origin.y, (uint32_t)region.origin.z, 0u,
++                           (uint32_t)region.size.width, (uint32_t)region.size.height, (uint32_t)region.size.depth, 0u};
++    memcpy(_stageInRegion, r, sizeof(r));
++    _csBindlessDirty = YES;
++}
+ - (void)setStageInRegionWithIndirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)offset {
+-    (void)indirectBuffer; (void)offset;
++    // Read now, not when the GPU gets here: a region that the GPU writes in the same command buffer is not seen.
++    const uint32_t *r = indirectBuffer.storageMode == MTLStorageModePrivate ? nullptr : (const uint32_t *)indirectBuffer.contents;
++    if (!r || offset + 24u > indirectBuffer.length) return;
++    r += offset / 4u;
++    [self setStageInRegion:MTLRegionMake3D(r[0], r[1], r[2], r[3], r[4], r[5])];
+ }
+ - (void)setImageblockWidth:(NSUInteger)width height:(NSUInteger)height {
+     _imageblockWidth=width;
+@@ -39168,9 +39202,12 @@ destinationBytesPerImage:(NSUInteger)destinationBytesPerImage {
+                 uint64_t slotVAs[32];
+                 uint32_t dynTgBases[32];
+                 uint32_t imageblock[4];
++                uint32_t stageInRegion[8];
+             } vaTable = {};
+             static_assert(offsetof(decltype(vaTable),imageblock)==384);
+-            const uint32_t tableBytes = _pipeline->_imageblockSampleBytes ? sizeof(vaTable) : 384u;
++            static_assert(offsetof(decltype(vaTable), stageInRegion) == NM_AIR_STAGE_IN_REGION_OFFSET);
++            const uint32_t tableBytes = sizeof(vaTable);
++            memcpy(vaTable.stageInRegion, _stageInRegion, sizeof(_stageInRegion));
+             if (_pipeline->_imageblockSampleBytes) {
+                 vaTable.imageblock[0]=_blockWidth;
+                 vaTable.imageblock[1]=_blockHeight;
+@@ -51754,7 +51791,13 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+         if (error) *error = nm_v2_archive_error(MTLBinaryArchiveErrorCompilationFailure, @"not in the binary archives");
+         return nil;
+     }
+-    id<MTLComputePipelineState> pso = [self _newComputePipelineStateWithFunction:descriptor.computeFunction
++    id<MTLFunction> kernel = descriptor.computeFunction;
++#if NM_V2_HAS_AIR_COMPILER
++    if (descriptor.stageInputDescriptor && [kernel isKindOfClass:[NMV2Function class]]) {
++        kernel = nm_v2_function_for_stage_in((NMV2Function *)kernel, descriptor.stageInputDescriptor) ?: (NMV2Function *)kernel;
++    }
++#endif
++    id<MTLComputePipelineState> pso = [self _newComputePipelineStateWithFunction:kernel
+                                                                  linkedFunctions:descriptor.linkedFunctions
+                                                               preloadedLibraries:descriptor.preloadedLibraries
+                                                                            label:descriptor.label
+@@ -51763,7 +51806,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+     NMV2ComputePipelineState *own = (NMV2ComputePipelineState *)pso;
+     if (own && !own->_icbPso && descriptor.supportIndirectCommandBuffers) {
+         NMV2ComputePipelineState *indirect =
+-            (NMV2ComputePipelineState *)[self _newComputePipelineStateWithFunction:descriptor.computeFunction
++            (NMV2ComputePipelineState *)[self _newComputePipelineStateWithFunction:kernel
+                                                                    linkedFunctions:descriptor.linkedFunctions
+                                                                 preloadedLibraries:descriptor.preloadedLibraries
+                                                                              label:descriptor.label

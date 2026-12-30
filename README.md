@@ -10,6 +10,12 @@ Built on <a href="https://github.com/UniXNU/UniXNU">UniXNU</a>, which brings mac
 |:---:|:---:|:---:|
 | 8 cores, 15 GiB, SIP enabled | WebGL in Safari, 60 fps | Maps; Wi-Fi, Bluetooth, AirDrop |
 
+> [!IMPORTANT]
+> **New in v0.2.0: a native Metal driver for the Adreno 690.** Metal used to be translated to Vulkan. Now shaders are compiled straight to the
+> GPU's own code and its commands are written directly. It is more complete and faster: by 21 % in GravityMark, where it
+> reaches 89 % of Linux on the same board, and 3.5 times in MotionMark in Firefox ([benchmarks](docs/benchmarks.md#browsers-and-graphics)).
+> New installations get it. To switch an older one, run the installer, choose *Update* and then *Native Metal*.
+
 ## Install
 
 Start Linux on the board from a USB stick or a microSD card (preferably [Armbian](https://armbian.com/boards/radxa-dragon-q8b)) and run:
@@ -35,7 +41,7 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 
 - **System**: macOS 27.3 with SIP, shutdown and restart; about 20 seconds from the Radxa logo to the desktop
 - **CPU and memory**: all 8 cores, the fast ones first; 15 of 16 GiB
-- **Graphics**: Metal, OpenGL 4.1, WebGL, desktop at 60 fps, screen recording
+- **Graphics**: [native Metal driver](docs/hardware.md#metal), OpenGL 4.1, WebGL, WebGPU, desktop at 60 fps, screen recording
 - **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), both with hot plug; they sleep when macOS turns the display off
 - **Sound**: HDMI, USB-C monitors, 3.5 mm headphones and headsets with a microphone and buttons, Bluetooth
 - **Ports**: NVMe, USB, both Ethernet ports
@@ -55,20 +61,22 @@ license reasons the kernel is compiled on your board. [Details and requirements]
 - Protected (FairPlay) video
 
 > [!NOTE]
-> **Metal here is one huge hack: it is Vulkan underneath.** Apple has no driver for the Adreno GPU, so every Metal call and shader is
-> translated to Vulkan as it runs and drawn by Mesa's Turnip, the open Linux driver. That is enough for the desktop, Safari and most apps,
-> but it is slower than a native driver, and not all of Metal is there: some apps and games draw wrong or do not start.
-> [How it works](docs/hardware.md#metal)
+> **Metal here is one huge hack.** Apple has no driver for the Adreno GPU, so this port brings its own. Most of Metal is there: the desktop,
+> Safari with WebGL and WebGPU, OpenGL and most apps work. Ray tracing, mesh shaders and Metal 4 are not, so some apps and games draw wrong or
+> do not start. [How it works](docs/hardware.md#metal)
 
 Tested on the 16 and 8 GB boards, not on 32 GB. What comes next: [roadmap](docs/roadmap.md).
 
 ## Performance
 
-CPU, memory and network speed are on a par with Linux on the same board. 4 KiB disk writes are much slower, 3D graphics is about 30 % slower.
+CPU, memory and network speed are on a par with Linux on the same board. 4 KiB disk writes are much slower. 3D graphics is about 11 % slower
+in GravityMark, with the native Metal driver.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/compute-dark.svg"><img src="docs/img/compute-light.svg" alt="CPU and memory tests: macOS and Linux are within 8 percent of each other"></picture>
 
-Disk, network, browsers, graphics, power and methods: [benchmarks](docs/benchmarks.md).
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/graphics-dark.svg"><img src="docs/img/graphics-light.svg" alt="Graphics tests: the native Metal driver is faster than Metal through Vulkan and close to Linux in GravityMark"></picture>
+
+Disk, network, power, details and methods: [benchmarks](docs/benchmarks.md).
 
 ## More
 

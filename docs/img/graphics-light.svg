@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 463" width="800" height="463" role="img" aria-label="Graphics and browsers, longer is better" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14">
+<text x="0" y="20" font-size="16" font-weight="600" fill="#191919">Graphics and browsers, longer is better</text>
+<rect x="270" y="31" width="10" height="10" rx="2" fill="#257de0"/><text x="286" y="40" font-size="13" fill="#666666">macOS, native Metal</text>
+<rect x="447" y="31" width="10" height="10" rx="2" fill="#1a9e77"/><text x="463" y="40" font-size="13" fill="#666666">macOS, Metal through Vulkan</text>
+<rect x="681" y="31" width="10" height="10" rx="2" fill="#f47230"/><text x="697" y="40" font-size="13" fill="#666666">Linux</text>
+<text x="256" y="81" text-anchor="end" fill="#191919">GravityMark</text>
+<path d="M270 58h350.7q4 0 4 4v3q0 4 -4 4h-350.7z" fill="#257de0"/>
+<text x="632.7" y="68" font-size="12" fill="#666666">2 038</text>
+<path d="M270 71h289.8q4 0 4 4v3q0 4 -4 4h-289.8z" fill="#1a9e77"/>
+<text x="571.8" y="81" font-size="12" fill="#666666">1 688</text>
+<path d="M270 84h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#f47230"/>
+<text x="678.0" y="94" font-size="12" fill="#666666">2 298</text>
+<path d="M269.5 55v43" stroke="#c2c2c2"/>
+<text x="256" y="138" text-anchor="end" fill="#191919">MotionMark, Firefox</text>
+<path d="M270 115h293.9q4 0 4 4v3q0 4 -4 4h-293.9z" fill="#257de0"/>
+<text x="575.9" y="125" font-size="12" fill="#666666">814</text>
+<path d="M270 128h80.2q4 0 4 4v3q0 4 -4 4h-80.2z" fill="#1a9e77"/>
+<text x="362.2" y="138" font-size="12" fill="#666666">230</text>
+<path d="M270 141h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#f47230"/>
+<text x="678.0" y="151" font-size="12" fill="#666666">1 093</text>
+<path d="M269.5 112v43" stroke="#c2c2c2"/>
+<text x="256" y="195" text-anchor="end" fill="#191919">MotionMark, Safari</text>
+<path d="M270 172h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#257de0"/>
+<text x="678.0" y="182" font-size="12" fill="#666666">1 667</text>
+<path d="M270 185h340.8q4 0 4 4v3q0 4 -4 4h-340.8z" fill="#1a9e77"/>
+<text x="622.8" y="195" font-size="12" fill="#666666">1 437</text>
+<path d="M269.5 169v43" stroke="#c2c2c2"/>
+<text x="256" y="252" text-anchor="end" fill="#191919">Speedometer, Firefox</text>
+<path d="M270 229h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#257de0"/>
+<text x="678.0" y="239" font-size="12" fill="#666666">16.4</text>
+<path d="M270 242h354.5q4 0 4 4v3q0 4 -4 4h-354.5z" fill="#1a9e77"/>
+<text x="636.5" y="252" font-size="12" fill="#666666">14.7</text>
+<path d="M270 255h381.4q4 0 4 4v3q0 4 -4 4h-381.4z" fill="#f47230"/>
+<text x="663.4" y="265" font-size="12" fill="#666666">15.8</text>
+<path d="M269.5 226v43" stroke="#c2c2c2"/>
+<text x="256" y="309" text-anchor="end" fill="#191919">Speedometer, Safari</text>
+<path d="M270 286h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#257de0"/>
+<text x="678.0" y="296" font-size="12" fill="#666666">15.1</text>
+<path d="M270 299h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#1a9e77"/>
+<text x="678.0" y="309" font-size="12" fill="#666666">15.1</text>
+<path d="M269.5 283v43" stroke="#c2c2c2"/>
+<text x="256" y="366" text-anchor="end" fill="#191919">JetStream, Firefox</text>
+<path d="M270 343h353.1q4 0 4 4v3q0 4 -4 4h-353.1z" fill="#257de0"/>
+<text x="635.1" y="353" font-size="12" fill="#666666">150</text>
+<path d="M270 356h362.7q4 0 4 4v3q0 4 -4 4h-362.7z" fill="#1a9e77"/>
+<text x="644.7" y="366" font-size="12" fill="#666666">154</text>
+<path d="M270 369h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#f47230"/>
+<text x="678.0" y="379" font-size="12" fill="#666666">168</text>
+<path d="M269.5 340v43" stroke="#c2c2c2"/>
+<text x="256" y="423" text-anchor="end" fill="#191919">JetStream, Safari</text>
+<path d="M270 400h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#257de0"/>
+<text x="678.0" y="410" font-size="12" fill="#666666">192</text>
+<path d="M270 413h391.8q4 0 4 4v3q0 4 -4 4h-391.8z" fill="#1a9e77"/>
+<text x="673.8" y="423" font-size="12" fill="#666666">190</text>
+<path d="M269.5 397v43" stroke="#c2c2c2"/>
+</svg>

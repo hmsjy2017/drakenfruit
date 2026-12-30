@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 17:20:43 +0000
+Subject: [PATCH 08/35] Adreno 690: 2D null texture descriptor, scratch memory
+ for 8 SP cores
+
+A sample with an offset from a null descriptor of the buffer type hangs the GPU.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/src/descriptors_a740.cpp           | 4 ++++
+ objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm | 2 +-
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/cpp/pm4-a740/src/descriptors_a740.cpp b/cpp/pm4-a740/src/descriptors_a740.cpp
+index e82cdc2..904dca2 100644
+--- a/cpp/pm4-a740/src/descriptors_a740.cpp
++++ b/cpp/pm4-a740/src/descriptors_a740.cpp
+@@ -1437,7 +1437,11 @@ NmEmitStatus nm_a740_pack_null_texture_descriptor(uint32_t out_dwords[16]) {
+         A6XX_TEX_MEMOBJ_0_SWIZ_Y(A6XX_TEX_ZERO) |
+         A6XX_TEX_MEMOBJ_0_SWIZ_Z(A6XX_TEX_ZERO) |
+         A6XX_TEX_MEMOBJ_0_SWIZ_W(A6XX_TEX_ZERO);
++#if NM_A6XX
++    out_dwords[2] = A6XX_TEX_MEMOBJ_2_TYPE(A6XX_TEX_2D); // sam.o on a buffer hangs the GPU
++#else
+     out_dwords[2] = A6XX_TEX_MEMOBJ_2_TYPE(A6XX_TEX_BUFFER);
++#endif
+     return NM_EMIT_OK;
+ }
+ 
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index bcc18af..4aa7835 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1724,7 +1724,7 @@ static inline BOOL nm_v2_compute_a740_pvtmem_layout(uint32_t rawBytes,
+         return NO;
+     }
+     const uint32_t perSp = (uint32_t)perSp64;
+-    const uint64_t totalBo = 6ULL * (uint64_t)perSp; // A740 num_sp_cores = 6
++    const uint64_t totalBo = 8ULL * (uint64_t)perSp; // A690 num_sp_cores = 8
+     // Cap per-process PVT_MEM scratch BO to 256 MiB (8192 B/fiber * 4096 fibers * 6 SPs = 192 MiB
+     // required by Cyberpunk 2077's max-spill compute shader at 6656 B/fiber on 14 GiB OPD2404).
+     // Cap per-process PVT_MEM scratch BO to 256 MiB on >=10 GiB visible RAM systems (matching

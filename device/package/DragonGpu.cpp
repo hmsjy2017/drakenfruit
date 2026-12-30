@@ -3,6 +3,7 @@
 // Memory, SMMU tables, the ring and the client interface are in drivers/Adreno740; the sequence comes from drm/msm Linux 7.0 (a6xx_gmu.c,
 // a6xx_gpu.c, gpucc-sc8280xp.c), the publishing sequence from the UniXNU-sheng port (GpuPowerProbe.cpp).
 #include <IOKit/IOService.h>
+#include <IOKit/IOUserClient.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -19,6 +20,7 @@
 #include "NativeAdrenoRing.h"
 #include "NativeAdrenoMemory.h"
 #include "NativeAdrenoVm.h"
+#include "NativeAdrenoSubmit.h"
 #include "NativeAdrenoUserClient.h"
 #include "AdrenoPM4.h"
 #include "AdrenoFirmware.h"
@@ -34,6 +36,12 @@ extern const uint64_t dragon_gmu_fw_size, dragon_sqe_fw_size, dragon_zap_fw_size
 vm_offset_t ml_io_map_unmappable(vm_offset_t, vm_size_t, unsigned);
 void ml_io_unmap(vm_offset_t, vm_size_t);
 extern volatile uint32_t native_adreno_wc_enabled, native_adreno_cp_aperture[4], native_adreno_io_coherent, native_adreno_owned_coherent;
+bool native_adreno_surface_fence(uint64_t, uint64_t, uint64_t, NativeAdrenoSurfaceFenceInfo *);
+bool native_adreno_ring_done_lockfree(uint32_t done[2], uint32_t *recovery_epoch);
+bool native_adreno_both_rings_fences(uint32_t *sent0, uint32_t *done0, uint32_t *sent1, uint32_t *done1);
+OSObject *native_legacy_surface_client(IOUserClient *root, uint32_t id);   // retained
+IOMemoryDescriptor *native_legacy_surface_descriptor(OSObject *);
+extern void (*iokit_surface_lock_hook)(IOUserClient *, uint32_t);
 IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdrenoRing *, const NativeAdrenoRingClock *,
                                const NativeAdrenoTimer *, const NativeAdrenoAbiDeviceInfo *, uint32_t, uint32_t);
 IOService *native_adreno_published_service(void);
@@ -641,6 +649,40 @@ void coherenceTest(NativeAdrenoVm *vm)
     IOFreeAligned(buf, PAGE_SIZE);
 }
 
+// Metal promises that IOSurfaceLock waits for the scheduled GPU writes of the surface: CoreGraphics and WebKit read canvases that way.
+// XNU calls this before the lock trap of IOSurfaceRootUserClient.
+void surfaceLock(IOUserClient *root, uint32_t id)
+{
+    uint32_t done[2], sent[2], epoch;
+    if (!native_adreno_both_rings_fences(&sent[0], &done[0], &sent[1], &done[1]) || (done[0] == sent[0] && done[1] == sent[1])) return;
+    uint64_t pages[3] = {};
+    OSObject *surface = nullptr;
+    NativeAdrenoSurfaceFenceInfo info = {};
+    OSObject *client = native_legacy_surface_client(root, id);
+    if (!client) return;
+    memcpy(&surface, reinterpret_cast<const char *>(client) + 0x40, sizeof(surface));
+    if (surface) __asm__("xpacd %0" : "+r"(surface));   // the field is signed
+    IOMemoryDescriptor *memory = surface ? native_legacy_surface_descriptor(surface) : nullptr;
+    if (memory && memory->getLength() >= PAGE_SIZE && memory->prepare() == kIOReturnSuccess) {
+        const uint64_t bytes = memory->getLength(), offsets[3] = {0, (bytes / 2) & ~4095ull, (bytes - 4096) & ~4095ull};
+        for (unsigned i = 0; i < 3; ++i) {IOByteCount length = 0; pages[i] = memory->getPhysicalSegment(offsets[i], &length, kIOMemoryMapperNone);}
+        (void)memory->complete();
+    }
+    client->release();
+    if (!pages[0]) return;
+    auto pause = [] {assert_wait_timeout(&gInfo, THREAD_UNINT, 50, NSEC_PER_USEC); (void)thread_block(THREAD_CONTINUE_NULL);};
+    for (unsigned i = 0; !native_adreno_surface_fence(pages[0], pages[1], pages[2], &info); ++i) {
+        if (info.detail_state != 1 || i == 200) return;   // 1: the lock was busy
+        pause();
+    }
+    for (unsigned i = 0; i < 20000 && native_adreno_ring_done_lockfree(done, &epoch) && epoch == info.recovery_epoch; ++i) {
+        bool pending = false;
+        for (unsigned r = 0; r < 2; ++r) pending |= info.surf_target[r] && int32_t(done[r] - info.surf_target[r]) < 0;
+        if (!pending) return;
+        pause();
+    }
+}
+
 bool publish()
 {
     NativeAdrenoSubmit *submit = new NativeAdrenoSubmit;
@@ -649,6 +691,7 @@ bool publish()
     const IOReturn timer = gTimer.attach(&kTimerIo, NativeAdrenoTimeCp);
     native_adreno_wc_enabled = 1;
     coherenceTest(vm);
+    iokit_surface_lock_hook = surfaceLock;
     // Without this TrustZone permission the CP cannot change process page tables by itself (CP_SMMU_TABLE_UPDATE).
     const ScmResult available = scm(sip(6, 1), 1, 0x02000c1b);
     native_adreno_cp_aperture[0] = available.status ? 0 : uint32_t(available.value);

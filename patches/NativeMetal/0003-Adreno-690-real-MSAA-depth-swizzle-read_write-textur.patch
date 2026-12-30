@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 15:18:54 +0000
+Subject: [PATCH 03/35] Adreno 690: real MSAA, depth swizzle, read_write
+ texture loads
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/air-to-nir/src/air_to_nir.cpp             | 29 +++++++++++++++++++
+ cpp/pm4-a740/src/descriptors_a740.cpp         |  4 +++
+ .../NativeAdrenoMetalV2.mm                    |  2 +-
+ rust/metal-plan/src/batch_builder.rs          |  2 +-
+ 4 files changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/cpp/air-to-nir/src/air_to_nir.cpp b/cpp/air-to-nir/src/air_to_nir.cpp
+index a5bb98b..9693adb 100644
+--- a/cpp/air-to-nir/src/air_to_nir.cpp
++++ b/cpp/air-to-nir/src/air_to_nir.cpp
+@@ -7274,6 +7274,35 @@ private:
+             }
+             nir_def *extra = (ai < args.size() && args[ai].ssa) ? as_u32(args[ai].ssa) : nir_imm_int(&b_, 0);
+ 
++            // access::read_write (3 in the trailing operand) must see this shader's own writes, and the texture
++            // caches do not: load through the image path.
++            uint64_t access = 0, lod_value = 1;
++            const bool image_read = opts_.bindless && ai + 1u < args.size() && args[ai + 1u].ssa &&
++                eval_const_u64(args[ai + 1u].ssa, access) && access == 3u && eval_const_u64(extra, lod_value) &&
++                lod_value == 0u && !is_depth && (dim == GLSL_SAMPLER_DIM_1D || dim == GLSL_SAMPLER_DIM_2D ||
++                                                 dim == GLSL_SAMPLER_DIM_3D);
++            if (image_read) {
++                struct _nir_bindless_image_load_indices idx{};
++                idx.image_dim = dim;
++                idx.image_array = is_array;
++                idx.format = PIPE_FORMAT_NONE;
++                idx.dest_type = dest_alu;
++                nir_def *zero = nir_imm_int(&b_, 0);
++                nir_def *texel = _nir_build_bindless_image_load(&b_, 4, dbs, make_tex_bindless_handle(rtex_ptr),
++                                                                resize_vec(coord, 4), zero, zero, idx);
++                out.type_id = inst.type_id;
++                nir_def *color = dnc == 4u ? texel : resize_vec(texel, dnc);
++                if (!returns_sparse_struct) {
++                    out.ssa = color;
++                    return true;
++                }
++                out.is_agg = true;
++                AirVal cval; cval.type_id = color_tid; cval.ssa = color;
++                AirVal rval; rval.type_id = cur_mod_->types[inst.type_id].fields[1]; rval.ssa = nir_imm_intN_t(&b_, 1, 8);
++                out.agg = {cval, rval};
++                return true;
++            }
++
+             std::vector<nir_tex_src> srcs;
+             if (opts_.bindless) {
+                 srcs.push_back(nir_tex_src_for_ssa(nir_tex_src_texture_handle, make_tex_bindless_handle(rtex_ptr)));
+diff --git a/cpp/pm4-a740/src/descriptors_a740.cpp b/cpp/pm4-a740/src/descriptors_a740.cpp
+index abb4fc4..e82cdc2 100644
+--- a/cpp/pm4-a740/src/descriptors_a740.cpp
++++ b/cpp/pm4-a740/src/descriptors_a740.cpp
+@@ -667,6 +667,10 @@ void format_default_swizzle(uint16_t fmt, enum a6xx_tex_swiz base[4]) {
+         case NM_FMT_ETC2_RGB8:
+         case NM_FMT_ETC2_RGB8_SRGB:
+             base[3] = A6XX_TEX_ONE;
++            // Metal reads depth as (d, d, d, 1).
++            if (fmt == NM_FMT_DEPTH16_UNORM || fmt == NM_FMT_DEPTH32_FLOAT || fmt == NM_FMT_DEPTH32_FLOAT_STENCIL8) {
++                base[1] = base[2] = A6XX_TEX_X;
++            }
+             break;
+         case NM_FMT_GBGR422:
+         case NM_FMT_BGRG422:
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 539a785..1db8ba0 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1310,7 +1310,7 @@ static inline BOOL nm_v2_single_sample_enabled(uint32_t chipId) {
+     if (env != nullptr && env[0] != '\0') {
+         return (strcmp(env, "0") != 0) ? YES : NO;
+     }
+-    return (chipId == NM_ADRENO750_CHIP_ID) ? NO : YES;
++    return (NM_A6XX || chipId == NM_ADRENO750_CHIP_ID) ? NO : YES;
+ }
+ static inline NSUInteger nm_v2_effective_sample_count(NSUInteger requested, uint32_t chipId) {
+     const NSUInteger s = requested ? requested : 1;
+diff --git a/rust/metal-plan/src/batch_builder.rs b/rust/metal-plan/src/batch_builder.rs
+index 18b2f80..c5e4f49 100644
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -5953,7 +5953,7 @@ impl CommandPlan {
+                                 rp.render_width,
+                                 rp.render_height,
+                                 samples,
+-                                allow_gmem_batch,
++                                allow_gmem_batch && array_len <= 1, // GMEM holds one layer,
+                                 has_feedback,
+                             );
+                             let has_uav_write =

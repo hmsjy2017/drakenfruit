@@ -58,7 +58,9 @@ payload)
   [ -s "$WORK/chip-id" ] || od -An -N8 -tx8 /dev/urandom | tr -d ' ' > "$WORK/chip-id"
   export UNIXNU_UNIQUE_CHIP_ID; UNIXNU_UNIQUE_CHIP_ID=$(cat "$WORK/chip-id")
   # Programs for macOS that only a Mac can build: from work/userland (tools/build-userland.sh) or from the release.
-  if [ ! -f "$WORK/userland/userland.addon" ]; then
+  # GPU=vulkan: Metal that goes through Vulkan instead of the native driver.
+  ADDON=native; [ "${GPU:-}" != vulkan ] || ADDON=userland
+  if [ ! -f "$WORK/userland/$ADDON.addon" ]; then
     asset userland.tar.zst "$WORK/userland.tar.zst"; mkdir -p "$WORK/userland"; zstd -dc "$WORK/userland.tar.zst" | tar x -C "$WORK/userland"
   fi
   # Two Apple files are patched on the target: bluetoothd (docs/hardware.md, Bluetooth) and the password module (Passwords).
@@ -70,7 +72,7 @@ payload)
     echo "No system volume (SYSTEM=/path/to/the/root of this macOS build): no Bluetooth, and no user can be created" >&2
   # Trust caches of the three macOS volumes: without them AMFI does not let system programs run.
   run './unixnu ipsw fetch StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache AppleLogo
-    cp /work/userland/userland.addon /work/full.addon; set -- /work/userland/userland.trust
+    cp /work/userland/'$ADDON'.addon /work/full.addon; set -- /work/userland/userland.trust
     python3 scripts/addon-add-dir.py /work/full.addon /work/full.addon fw /work/fw
     if [ -f /work/PlistFile.orig ]; then
       rm -rf /work/bt; mkdir -p /work/bt/sbin /work/bt/od; python3 /work/resign.py --thin /work/bluetoothd.orig /work/bt/thin

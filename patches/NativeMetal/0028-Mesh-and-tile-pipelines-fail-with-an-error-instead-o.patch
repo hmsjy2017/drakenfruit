@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 04:20:34 +0000
+Subject: [PATCH 28/35] Mesh and tile pipelines fail with an error instead of
+ an exception
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 36bc6ef..4a7b4f5 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -45310,6 +45310,21 @@ static inline Class nm_v2_device_superclass(void) {
+ }
+ - (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(1024, 1024, 64); }
+ - (NSUInteger)maxThreadgroupMemoryLength { return 32768; }
++// Mesh and tile pipelines need hardware the GPU does not have: fail with an error, the default of Metal.framework throws.
++#define NM_V2_NO_PIPELINE(kind, Desc) \
++- (id<MTLRenderPipelineState>)newRenderPipelineStateWith##kind##Descriptor:(Desc *)descriptor options:(MTLPipelineOption)options \
++                                                               reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection \
++                                                                    error:(NSError **)error { \
++    if (reflection) *reflection = nil; \
++    if (error) *error = nm_make_error(NM_V2_ERR_UNSUPPORTED, @#kind " render pipelines are unsupported"); \
++    return nil; \
++} \
++- (void)newRenderPipelineStateWith##kind##Descriptor:(Desc *)descriptor options:(MTLPipelineOption)options \
++                                   completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler { \
++    if (handler) handler(nil, nil, nm_make_error(NM_V2_ERR_UNSUPPORTED, @#kind " render pipelines are unsupported")); \
++}
++NM_V2_NO_PIPELINE(Mesh, MTLMeshRenderPipelineDescriptor)
++NM_V2_NO_PIPELINE(Tile, MTLTileRenderPipelineDescriptor)
+ - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily {
+     switch (gpuFamily) {
+         case MTLGPUFamilyCommon1:

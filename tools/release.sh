@@ -30,6 +30,6 @@ sources)
   rm -rf "$WORK"; add sources.tar.zst
   fetch "https://github.com/linux-apfs/linux-apfs-rw/archive/refs/tags/$APFS_RW.tar.gz" "$DIR/linux-apfs-rw.tar.gz"; add linux-apfs-rw.tar.gz ;;
 userland)
-  tar c --owner=0 --group=0 -C "${WORK:-$ROOT/work}/userland" userland.addon userland.trust | zstd -19 -q -f -o "$DIR/userland.tar.zst"; add userland.tar.zst ;;
+  tar c --owner=0 --group=0 -C "${WORK:-$ROOT/work}/userland" userland.addon native.addon userland.trust | zstd -19 -q -f -o "$DIR/userland.tar.zst"; add userland.tar.zst ;;
 *) echo "unknown step: $step" >&2; exit 2 ;;
 esac; done

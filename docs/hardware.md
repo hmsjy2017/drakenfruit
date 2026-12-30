@@ -57,6 +57,8 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 - The kernel memory window, physmap, zones and compressor share 48 GiB of addresses, hence `window-auto=0`.
 - RAM mapped uncached must be Normal NC, not Device (`dram-normal.patch`): otherwise an unaligned access crashes System Information and
   Terminal. `sysctl kern.pmap_wcrt_on_non_dram_count` counts pages that were missed; it should be 0.
+- `IOSurfaceLock` has to wait for the GPU: after `waitUntilScheduled` CoreGraphics and WebKit read canvases on the CPU without any other
+  synchronization. The GPU driver does it in a hook of the lock trap (`surface-lock.patch`), otherwise a canvas is empty or a frame behind.
 - Caches: Apple cores find dirty lines even on an uncached access, Cortex cores do not. The cache has to be flushed when page attributes
   change (`uncached-flush.patch`), otherwise there are stripes on the screen.
 - X1C cores are used first: `fast-cpus=0xf0` (`fast-cores.patch`). The scheduler fills idle fast cores before slow ones and moves a thread
@@ -70,18 +72,39 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 
 ## Metal
 
-- AdrenoMetal translates Metal calls, metal2vulkan translates shaders, Mesa Turnip drives the GPU. The kernel side is Adreno740 and
-  ArmSmmu4K of UniXNU with changes for Adreno 690 (`device/patches/gpu`, `device/package/DragonGpu.cpp`).
+There are two drivers, chosen in the installer. The native one is the default since v0.2.0. The kernel side is the same: Adreno740 and
+ArmSmmu4K of UniXNU with changes for Adreno 690 (`device/patches/gpu`, `device/package/DragonGpu.cpp`). FairPlay video plays with neither:
+the system cannot create a key request (error -42966).
+
+### Native
+
+- [NativeMetal](https://github.com/UniXNU/NativeMetal) compiles Metal shaders with the Adreno compiler of Mesa (ir3) and writes the commands of
+  the GPU itself, without Vulkan. It was made for Adreno 740. `patches/NativeMetal` makes it work on Adreno 690, an older generation (a6xx):
+  other registers, render passes through 4 MiB of GMEM, multisampling, coarse depth (LRZ), tessellation, indirect command buffers, binary
+  archives.
+- What works is compared with an M1 by a set of 1049 small programs, one per feature or format: 981 give the same result. The rest: ray
+  tracing, mesh shaders, Metal 4, imageblocks, vertex amplification, variable rasterization rate, sparse textures, visible function
+  tables, programmable sample positions, alpha to coverage, raster order groups, HDR photos, drawing to RGB9E5, vertex strides over 4095 bytes, and rounding in
+  16-bit formats, depth included.
+- UBWC, the color compression of Adreno, is off for depth, for 8-bit formats and for textures that a shader writes: Adreno 690 loses the
+  picture there. Core Animation writes such textures without the usual usage flag, but marks them with bit 0x10000.
+- Things that hang the GPU: early Z with late writes when there is no depth test, gathering from an empty buffer descriptor, and a shader
+  that writes to a tiled texture of a format without storage support (16-bit packed ones, RGB9E5). Such textures stay linear.
+- `CP_MEMCPY` and indirect arguments are read by the command processor itself. It does not wait for the previous submission after
+  `CP_WAIT_FOR_IDLE` alone, `CP_WAIT_FOR_ME` is needed too: without it buffers sometimes kept old contents.
+- WebGPU in Safari passes most of what was run of the official conformance tests (`api,operation`: render passes, rendering, compute, memory
+  synchronization, vertex state, initialization): 3 666 of 3 814. Of the 148 failures 84 are in two tests that take the largest vertex stride and offset.
+
+### Through Vulkan
+
+- AdrenoMetal translates Metal calls, metal2vulkan translates shaders, Mesa Turnip drives the GPU.
 - Our change of metal2vulkan (`patches/metal2vulkan-cells.patch`): structures that hold plain data next to an array of textures with an
   index computed by the shader.
-
-- What works was compared with an M1 by a set of 516 small programs, one per feature or format: 450 give the same result. The rest: ray
-  tracing, mesh shaders, Metal 4, tile shaders and imageblocks, vertex amplification, variable rasterization rate, sparse textures,
-  visible function tables, programmable sample positions, alpha to coverage, extended range (XR) and some packed 16-bit formats, indexed
-  tessellation, HDR photos (they open, colors differ).
+- Of the same 1049 programs 901 give the same result as an M1. Almost everything that the native driver lacks is missing here too, and also
+  tessellation with indexed control points or with factors from a compute shader, vertex descriptors in compute shaders, extended range (XR)
+  and RGB9E5 targets, GPU timestamps. In the WebGPU tests drawing to a slice of a 3D texture leaves it black.
 - Turnip (`patches/turnip-a690.patch`): constant buffers are loaded in the shader preamble, and the depth buffer keeps its coarse copy (LRZ)
   where it was dropped without need.
-- FairPlay video does not play: the system cannot create a key request (error -42966).
 
 ## OpenGL
 

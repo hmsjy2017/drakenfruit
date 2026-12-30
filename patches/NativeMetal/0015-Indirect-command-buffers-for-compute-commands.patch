@@ -1,0 +1,812 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:30:33 +0000
+Subject: [PATCH 15/35] Indirect command buffers for compute commands
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/air-to-nir/src/air_indirect_command.inc   |  49 +++-
+ cpp/air-to-nir/src/ir3_pipeline.cpp           |   4 +-
+ cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h |  11 +
+ cpp/pm4-a740/src/emitter.cpp                  | 197 +++++++++++----
+ .../NMV2IndirectCommandBuffer.inc             | 234 ++++++++++++++++--
+ .../NativeAdrenoMetalV2.mm                    |  69 +++++-
+ schema/include/native_metal/icb_layout.h      |  17 +-
+ 7 files changed, 502 insertions(+), 79 deletions(-)
+
+diff --git a/cpp/air-to-nir/src/air_indirect_command.inc b/cpp/air-to-nir/src/air_indirect_command.inc
+index 4d0b542..fa9678f 100644
+--- a/cpp/air-to-nir/src/air_indirect_command.inc
++++ b/cpp/air-to-nir/src/air_indirect_command.inc
+@@ -51,7 +51,7 @@
+             icb_store(rec, nir_iadd(&b_, table, nir_ishl_imm(&b_, index, 1)), {lo(va), hi(va)});
+         };
+ 
+-        if (name == "air.reset_render_command") {
++        if (name == "air.reset_render_command" || name == "air.reset_compute_command") {
+             icb_store(rec, 0u, {skip_all()});
+             return true;
+         }
+@@ -79,6 +79,53 @@
+             nir_pop_if(&b_, nullptr);
+             return true;
+         }
++        if (name == "air.set_barrier_compute_command" || name == "air.clear_barrier_compute_command") {
++            icb_store(rec, NM_ICB_C_BARRIER, {imm(name[4] == 's' ? NM_ICB_WFI : NM_ICB_NOP(0u))});
++            return true;
++        }
++        if (name == "air.set_pipeline_state_compute_command" && args.size() >= 3u && args[2].is_ptr) {
++            nir_def *p = effective_global_va(args[2].ptr);
++            for (uint32_t i = 0; i < NM_ICB_C_PSO_WORDS; i += 4u) {
++                nir_def *v = icb_load(nir_iadd_imm(&b_, p, i * 4u), 4);
++                icb_store(rec, NM_ICB_C_PSO + i, {nir_channel(&b_, v, 0), nir_channel(&b_, v, 1),
++                                                  nir_channel(&b_, v, 2), nir_channel(&b_, v, 3)});
++            }
++            return true;
++        }
++        if (starts_with(name, "air.set_kernel_buffer_compute_command") && args.size() >= 4u && args[2].is_ptr) {
++            nir_def *va = command_ptr_va(args[2].ptr);
++            set_table(nir_channel(&b_, h1, 1), nir_channel(&b_, h1, 3), as_u32(args.back().ssa), va);
++            nir_pop_if(&b_, nullptr);
++            return true;
++        }
++        const bool threads = name == "air.concurrent_dispatch_threads_compute_command";
++        if ((threads || name == "air.concurrent_dispatch_threadgroups_compute_command") && args.size() >= 4u) {
++            nir_def *grid = args[2].ssa, *local = args[3].ssa;
++            nir_def *groups[3], *size[3], *l[3], *empty = nir_imm_false(&b_);
++            for (uint32_t i = 0; i < 3u; ++i) {
++                l[i] = as_u32(nir_channel(&b_, local, i));
++                groups[i] = size[i] = as_u32(nir_channel(&b_, grid, i));
++                empty = nir_ior(&b_, empty, nir_ieq_imm(&b_, groups[i], 0));
++                if (threads) groups[i] = nir_udiv(&b_, nir_iadd_imm(&b_, nir_iadd(&b_, size[i], l[i]), -1), l[i]);
++                else size[i] = nir_imul(&b_, groups[i], l[i]);
++            }
++            nir_def *zero = imm(0), *at = icb_load(nir_iadd_imm(&b_, hdr_va, offsetof(NmIcbHeader, compute_off)), 1);
++            auto put = [&](uint32_t dword, std::initializer_list<nir_def *> v) {
++                icb_store(rec, nir_iadd_imm(&b_, at, dword), v);
++            };
++            put(NM_ICB_C_PARAMS, {groups[0], groups[1], groups[2], imm(3)});
++            put(NM_ICB_C_PARAMS + 4u, {threads ? size[0] : zero, threads ? size[1] : zero, threads ? size[2] : zero, imm(64)});
++            put(NM_ICB_C_PARAMS + 8u, {l[0], l[1], l[2], imm(6)});
++            nir_def *dims = imm(3);
++            for (uint32_t i = 0; i < 3u; ++i) {
++                dims = nir_ior(&b_, dims, nir_ishl_imm(&b_, nir_iadd_imm(&b_, l[i], -1), 2u + 10u * i));
++            }
++            put(NM_ICB_C_NDRANGE, {dims, size[0], zero, size[1]});
++            put(NM_ICB_C_NDRANGE + 4u, {zero, size[2], zero});
++            put(NM_ICB_C_GROUPS, {groups[0], groups[1], groups[2]});
++            icb_store(rec, 0u, {nir_bcsel(&b_, empty, skip_all(), imm(NM_ICB_NOP(0u)))});
++            return true;
++        }
+         const bool indexed = starts_with(name, "air.draw_indexed_primitives_render_command");
+         if (indexed || name == "air.draw_primitives_render_command") {
+             if (args.size() < (indexed ? 8u : 7u)) return unsupported();
+diff --git a/cpp/air-to-nir/src/ir3_pipeline.cpp b/cpp/air-to-nir/src/ir3_pipeline.cpp
+index bc182bf..e673607 100644
+--- a/cpp/air-to-nir/src/ir3_pipeline.cpp
++++ b/cpp/air-to-nir/src/ir3_pipeline.cpp
+@@ -11601,13 +11601,15 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+         return 0ULL;
+     }();
+     struct ir3_shader_options sh_opts{};
+-    if ((opts.global_addr_buffer_mask & NM_ICB_GLOBAL_ADDR_MODE) != 0u && entry.stage == AirStage::Vertex) {
++    if ((opts.global_addr_buffer_mask & NM_ICB_GLOBAL_ADDR_MODE) != 0u && entry.stage != AirStage::Fragment) {
+         // An indirect command loads its parameters without knowing the pipeline: keep them at c4, used or not.
+         sh_opts.const_allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].offset_vec4 = 4u;
+         sh_opts.const_allocs.consts[IR3_CONST_ALLOC_DRIVER_PARAMS].size_vec4 = 4u;
+         sh_opts.const_allocs.max_const_offset_vec4 = 8u;
+     }
+     if ((entry.stage == AirStage::Fragment && res.meta.uses_subgroups) ||
++        // The parameters hold the subgroup size too.
++        ((opts.global_addr_buffer_mask & NM_ICB_GLOBAL_ADDR_MODE) != 0u && entry.stage == AirStage::Compute) ||
+         (s_small_tpg_single && tpg_total >= 1ULL && tpg_total <= 64ULL)) {
+         // Force single wavesize (64) for FS subgroup shaders so nir_load_subgroup_size
+         // folds to immediate 64 and 64-bit ballots never truncate lanes, and for <=64-thread
+diff --git a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+index 6475af4..321d51c 100644
+--- a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
++++ b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+@@ -253,6 +253,17 @@ NmEmitStatus nm_pm4_a740_compile_icb_pipeline(
+     uint32_t *out_words, uint32_t out_capacity_words, uint32_t *out_word_count);
+ /* Lays out a render record for the given table sizes and, with `words`, writes an empty one for `va`. */
+ NmEmitStatus nm_pm4_a740_icb_render_record(NmIcbHeader *h, uint64_t va, uint32_t *words);
++/* The same for compute: all state of a pipeline in NM_ICB_C_PSO_WORDS dwords, and an empty compute record. */
++typedef struct NmIcbComputePipeline {
++    uint64_t shader_va, pvtmem_va, imm_va, ubo_va, bindless_va;
++    uint32_t constlen_vec4s, instrlen, full_regs, half_regs, branchstack;
++    uint32_t shared_size_bytes, threadsize_mode, reflect_flags, local_id_regid, wgid_constid;
++    uint32_t pvtmem_size_per_item, pvtmem_total_size;
++    uint32_t imm_offset_vec4, imm_vec4s, imm_bytes, ubo_index, ubo_bytes;
++    const uint8_t *imm; /* used if imm_vec4s is 0 */
++} NmIcbComputePipeline;
++NmEmitStatus nm_pm4_a740_compile_icb_compute_pipeline(const NmIcbComputePipeline *p, uint32_t *words);
++NmEmitStatus nm_pm4_a740_icb_compute_record(NmIcbHeader *h, bool own_pipeline, uint64_t va, uint32_t *words);
+ /* Commands that run the {location, length} at range_va, for `count` commands in the buffer: `*parts` IBs of 16
+  * dwords that jump to it, and after them `*setup` dwords, to run first, that patch the jumps. Without `words` only
+  * the sizes. */
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index d475fa8..23fd349 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -1396,6 +1396,54 @@ static bool pack_direct_ring_ib2_and_patch(NmPm4DirectRingTarget *dr,
+     return true;
+ }
+ 
++static bool apply_compute_reflection(const NmComputePipelineReflection &refl, PersistentComputeState &cs) {
++    if (refl.instrlen > 0) cs.instrlen = refl.instrlen;
++    // Per pinned a6xx.xml, SP_CS_CNTL_1.SHARED_SIZE is 5 bits (0..31):
++    // 0 = 32 KiB, N > 0 = (N + 1) * 1 KiB. Match Mesa Turnip/Freedreno:
++    //   0..2048 B -> 1 (2 KiB), ..., 31745..32768 B -> 31 (32 KiB).
++    // Never exceeds 31, preventing bit-5 CONSTANTRAMMODE corruption (#179.5).
++    if (refl.shared_size_bytes > 32768u) {
++        return false;
++    }
++    cs.shared_size_blocks = (refl.shared_size_bytes <= 2048u)
++        ? 1u
++        : ((refl.shared_size_bytes - 1u) / 1024u);
++    cs.thread128 = (refl.threadsize_mode != 0);
++    cs.compiled_thread128 = cs.thread128;
++    cs.uses_subgroups = (refl.flags & NM_CS_REFLECT_USES_SUBGROUPS) != 0;
++    cs.early_preamble = (refl.flags & NM_CS_REFLECT_EARLY_PREAMBLE) != 0;
++    cs.bindless_tex = (refl.flags & NM_CS_REFLECT_BINDLESS_TEX) != 0;
++    cs.bindless_samp = (refl.flags & NM_CS_REFLECT_BINDLESS_SAMP) != 0;
++    cs.bindless_uav = (refl.flags & NM_CS_REFLECT_BINDLESS_UAV) != 0;
++    cs.bindless_ubo = (refl.flags & NM_CS_REFLECT_BINDLESS_UBO) != 0;
++    cs.wg_rast_z_first = (refl.flags & NM_CS_REFLECT_WG_Z_FIRST) != 0;
++    cs.compiled_wg_rast_z_first = cs.wg_rast_z_first;
++    cs.writes_3d_image = (refl.flags & NM_CS_REFLECT_WRITES_3D_IMG) != 0;
++    cs.workitem_rast_tiled = (refl.flags & NM_CS_REFLECT_WI_TILED) != 0;
++    cs.pvtmem_per_wave = (refl.flags & NM_CS_REFLECT_PVT_PER_WAVE) != 0;
++    cs.round_robin_mode = (refl.flags & NM_CS_REFLECT_ROUND_ROBIN) != 0;
++    cs.local_id_regid = refl.local_id_regid;
++    cs.linear_local_id_regid = refl.linear_local_id_regid;
++    cs.wgid_constid = refl.wgid_constid;
++    cs.wgsize_constid = refl.wgsize_constid;
++    cs.wgoffset_constid = refl.wgoffset_constid;
++    if (refl.wg_tile_width > 0) cs.wg_tile_width = refl.wg_tile_width;
++    if (refl.wg_tile_height > 0) cs.wg_tile_height = refl.wg_tile_height;
++    cs.ntex = refl.ntex_nsamp_nuav & 0xFFu;
++    cs.nsamp = (refl.ntex_nsamp_nuav >> 8) & 0xFFu;
++    cs.nuav = (refl.ntex_nsamp_nuav >> 16) & 0xFFu;
++    // SP_CS_CONFIG bitfields: ntex [16:9] (0..255), nsamp [21:17] (0..31), nuav [28:22] (0..127).
++    if (cs.nsamp > 31u || cs.nuav > 127u) {
++        return false;
++    }
++    cs.pvtmem_va = refl.pvtmem_va;
++    cs.pvtmem_size_per_item = refl.pvtmem_size_per_item;
++    cs.pvtmem_hw_stack_size = refl.pvtmem_hw_stack_size;
++    cs.pvtmem_total_size = refl.pvtmem_total_size;
++    cs.pvtmem_stack_offset = refl.pvtmem_stack_offset;
++    return true;
++}
++
+ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                                             const NmCommandRecord *commands,
+                                             const NmResourceDescriptor *resources,
+@@ -8250,50 +8298,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                     }
+                     NmComputePipelineReflection refl{};
+                     std::memcpy(&refl, payload_base + cmd.payload_offset, sizeof(refl));
+-                    if (refl.instrlen > 0) cs.instrlen = refl.instrlen;
+-                    // Per pinned a6xx.xml, SP_CS_CNTL_1.SHARED_SIZE is 5 bits (0..31):
+-                    // 0 = 32 KiB, N > 0 = (N + 1) * 1 KiB. Match Mesa Turnip/Freedreno:
+-                    //   0..2048 B -> 1 (2 KiB), ..., 31745..32768 B -> 31 (32 KiB).
+-                    // Never exceeds 31, preventing bit-5 CONSTANTRAMMODE corruption (#179.5).
+-                    if (refl.shared_size_bytes > 32768u) {
+-                        return NM_EMIT_ERR_INVALID_ARGUMENT;
+-                    }
+-                    cs.shared_size_blocks = (refl.shared_size_bytes <= 2048u)
+-                        ? 1u
+-                        : ((refl.shared_size_bytes - 1u) / 1024u);
+-                    cs.thread128 = (refl.threadsize_mode != 0);
+-                    cs.compiled_thread128 = cs.thread128;
+-                    cs.uses_subgroups = (refl.flags & NM_CS_REFLECT_USES_SUBGROUPS) != 0;
+-                    cs.early_preamble = (refl.flags & NM_CS_REFLECT_EARLY_PREAMBLE) != 0;
+-                    cs.bindless_tex = (refl.flags & NM_CS_REFLECT_BINDLESS_TEX) != 0;
+-                    cs.bindless_samp = (refl.flags & NM_CS_REFLECT_BINDLESS_SAMP) != 0;
+-                    cs.bindless_uav = (refl.flags & NM_CS_REFLECT_BINDLESS_UAV) != 0;
+-                    cs.bindless_ubo = (refl.flags & NM_CS_REFLECT_BINDLESS_UBO) != 0;
+-                    cs.wg_rast_z_first = (refl.flags & NM_CS_REFLECT_WG_Z_FIRST) != 0;
+-                    cs.compiled_wg_rast_z_first = cs.wg_rast_z_first;
+-                    cs.writes_3d_image = (refl.flags & NM_CS_REFLECT_WRITES_3D_IMG) != 0;
+-                    cs.workitem_rast_tiled = (refl.flags & NM_CS_REFLECT_WI_TILED) != 0;
+-                    cs.pvtmem_per_wave = (refl.flags & NM_CS_REFLECT_PVT_PER_WAVE) != 0;
+-                    cs.round_robin_mode = (refl.flags & NM_CS_REFLECT_ROUND_ROBIN) != 0;
+-                    cs.local_id_regid = refl.local_id_regid;
+-                    cs.linear_local_id_regid = refl.linear_local_id_regid;
+-                    cs.wgid_constid = refl.wgid_constid;
+-                    cs.wgsize_constid = refl.wgsize_constid;
+-                    cs.wgoffset_constid = refl.wgoffset_constid;
+-                    if (refl.wg_tile_width > 0) cs.wg_tile_width = refl.wg_tile_width;
+-                    if (refl.wg_tile_height > 0) cs.wg_tile_height = refl.wg_tile_height;
+-                    cs.ntex = refl.ntex_nsamp_nuav & 0xFFu;
+-                    cs.nsamp = (refl.ntex_nsamp_nuav >> 8) & 0xFFu;
+-                    cs.nuav = (refl.ntex_nsamp_nuav >> 16) & 0xFFu;
+-                    // SP_CS_CONFIG bitfields: ntex [16:9] (0..255), nsamp [21:17] (0..31), nuav [28:22] (0..127).
+-                    if (cs.nsamp > 31u || cs.nuav > 127u) {
+-                        return NM_EMIT_ERR_INVALID_ARGUMENT;
+-                    }
+-                    cs.pvtmem_va = refl.pvtmem_va;
+-                    cs.pvtmem_size_per_item = refl.pvtmem_size_per_item;
+-                    cs.pvtmem_hw_stack_size = refl.pvtmem_hw_stack_size;
+-                    cs.pvtmem_total_size = refl.pvtmem_total_size;
+-                    cs.pvtmem_stack_offset = refl.pvtmem_stack_offset;
++                    if (!apply_compute_reflection(refl, cs)) return NM_EMIT_ERR_INVALID_ARGUMENT;
+                 }
+ 
+                 st = writer.ensure_budget(60, n_bos + 1, n_relocs, NM_IB_SEG_CONTAINS_COMPUTE);
+@@ -8547,6 +8552,20 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+             }
+ 
+             case NM_CMD_DISPATCH_COMPUTE_INDIRECT: {
++                if (static_cast<uint32_t>(cmd.inline_args[2] & 0xFFFFFFFFu) == 0u) { // a range of indirect commands
++                    st = writer.ensure_budget(48u, n_bos + 1, n_relocs, NM_IB_SEG_CONTAINS_COMPUTE);
++                    if (st == NM_EMIT_OK) st = attach_cmd_refs();
++                    if (st == NM_EMIT_OK) st = writer.emit_disable_all_draw_states();
++                    const uint32_t marker = pack_set_marker(RM6_COMPUTE);
++                    if (st == NM_EMIT_OK) st = writer.emit_pkt7(CP_SET_MARKER, &marker, 1);
++                    if (st == NM_EMIT_OK) {
++                        st = emit_icb_range(writer, cmd.inline_args[0],
++                                            static_cast<uint32_t>(cmd.inline_args[1] & 0xFFFFFFFFu), true, true);
++                    }
++                    if (st != NM_EMIT_OK) return st;
++                    writer.set_compute_state(PersistentComputeState{});
++                    break;
++                }
+                 // Phase 3 Layer 6: Adreno 740 Indirect Compute Dispatch matching golden
+                 // `07_api_boundary__pid2909__sub5.txt:3232-3270` and Mesa `tu_cmd_buffer.cc:9586-9620,9884`.
+                 if (!writer.compute_state().valid) {
+@@ -12302,4 +12321,94 @@ NmEmitStatus nm_pm4_a740_icb_indirect_range(const NmIcbHeader *h, uint32_t count
+     }
+     return NM_EMIT_OK;
+ }
++
++NmEmitStatus nm_pm4_a740_compile_icb_compute_pipeline(const NmIcbComputePipeline *p, uint32_t *words) {
++    using namespace nm::pm4;
++    if (!p || !words) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    PersistentComputeState cs{};
++    cs.valid = true;
++    cs.shader_va = p->shader_va;
++    cs.constlen_vec4s = p->constlen_vec4s;
++    cs.full_regs = p->full_regs;
++    cs.half_regs = p->half_regs;
++    cs.branchstack = p->branchstack;
++    NmComputePipelineReflection refl{};
++    refl.instrlen = p->instrlen;
++    refl.shared_size_bytes = p->shared_size_bytes;
++    refl.threadsize_mode = p->threadsize_mode;
++    refl.flags = p->reflect_flags;
++    refl.local_id_regid = p->local_id_regid;
++    refl.linear_local_id_regid = refl.wgsize_constid = refl.wgoffset_constid = 0xFCu;
++    refl.wgid_constid = p->wgid_constid;
++    refl.pvtmem_va = p->pvtmem_va;
++    refl.pvtmem_size_per_item = p->pvtmem_size_per_item;
++    refl.pvtmem_total_size = refl.pvtmem_stack_offset = p->pvtmem_total_size;
++    if (!apply_compute_reflection(refl, cs)) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    IbLimits lim{};
++    lim.max_segments = 1;
++    lim.emit_ib1_preamble = false;
++    lim.max_dwords_per_ib = 2048u;
++    IbWriter w(lim);
++    NmEmitStatus st = w.ensure_budget(2000u, 0, 0, NM_IB_SEG_CONTAINS_COMPUTE);
++    if (st == NM_EMIT_OK) st = w.emit_compute_pipeline_state(cs);
++    if (st == NM_EMIT_OK) {
++        st = p->imm_vec4s ? emit_graphics_constants_indirect(w, 5u, p->imm_offset_vec4, p->imm_va, p->imm_vec4s)
++                          : emit_graphics_constants(w, 5u, p->imm_offset_vec4, p->imm, p->imm_bytes);
++    }
++    if (st == NM_EMIT_OK && p->ubo_bytes) st = emit_shader_ubo_state(w, 5u, p->ubo_index, p->ubo_va, p->ubo_bytes);
++    if (st == NM_EMIT_OK && p->bindless_va) st = emit_compute_bindless(w, 0u, p->bindless_va);
++    if (st != NM_EMIT_OK) return st;
++    SegmentedBatch batch{};
++    st = w.finish(batch);
++    if (st != NM_EMIT_OK) return st;
++    const size_t n = batch.words.size();
++    if (n > NM_ICB_C_PSO_WORDS) return NM_EMIT_ERR_OUT_OF_CAPACITY;
++    std::memset(words, 0, NM_ICB_C_PSO_WORDS * 4u);
++    std::memcpy(words, batch.words.data(), n * 4u);
++    if (n < NM_ICB_C_PSO_WORDS) words[n] = NM_ICB_NOP(NM_ICB_C_PSO_WORDS - static_cast<uint32_t>(n) - 1u);
++    return NM_EMIT_OK;
++}
++
++NmEmitStatus nm_pm4_a740_icb_compute_record(NmIcbHeader *h, bool own_pipeline, uint64_t va, uint32_t *words) {
++    if (!h || h->vs_count > 31u) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    h->compute_off = NM_ICB_C_PSO + (own_pipeline ? NM_ICB_C_PSO_WORDS : 0u);
++    const uint32_t skip = h->compute_off + NM_ICB_C_END, desc = (skip + 1u + 15u) & ~15u;
++    h->vs_table_off = desc + 16u;
++    const uint32_t total = std::bit_ceil(h->vs_table_off + 2u * h->vs_count);
++    h->stride = total * 4u;
++    if (!words) return NM_EMIT_OK;
++
++    using namespace nm::pm4;
++    static_assert(NM_ICB_WFI >> 16 == (0x7000u | CP_WAIT_FOR_IDLE));
++    std::memset(words, 0, h->stride);
++    words[0] = NM_ICB_NOP(total - 1u);
++    words[NM_ICB_C_BARRIER] = NM_ICB_NOP(0u);
++    if (own_pipeline) words[NM_ICB_C_PSO] = NM_ICB_NOP(NM_ICB_C_PSO_WORDS - 1u);
++    uint32_t n = h->compute_off;
++    if (h->vs_count) {
++        const auto bl = __SP_CS_BINDLESS_BASE_DESCRIPTOR<A7XX>(
++            NM_ICB_DESC_SET, {.desc_size = BINDLESS_DESCRIPTOR_64B, .qword = va + 4ull * desc});
++        for (uint32_t r : {static_cast<uint32_t>(bl.reg), static_cast<uint32_t>(REG_A6XX_HLSQ_CS_BINDLESS_BASE(NM_ICB_DESC_SET))}) {
++            words[n++] = pm4_pkt4_hdr(static_cast<uint16_t>(r), 2u);
++            words[n++] = static_cast<uint32_t>(bl.value);
++            words[n++] = static_cast<uint32_t>(bl.value >> 32);
++        }
++        const auto upd = SP_UPDATE_CNTL(A7XX, .cs_bindless = 1u << NM_ICB_DESC_SET);
++        words[n++] = pm4_pkt4_hdr(static_cast<uint16_t>(upd.reg), 1u);
++        words[n++] = static_cast<uint32_t>(upd.value);
++    } else {
++        words[n] = NM_ICB_NOP(7u);
++        n += 8u;
++    }
++    words[n++] = pm4_pkt7_hdr(CP_LOAD_STATE6_FRAG, 19u);
++    words[n] = static_cast<uint32_t>(CP_LOAD_STATE6_0(.dst_off = 4u, .state_type = ST6_CONSTANTS,
++        .state_src = SS6_DIRECT, .state_block = SB6_CS_SHADER, .num_unit = 4).value);
++    if (n + 3u != h->compute_off + NM_ICB_C_PARAMS) return NM_EMIT_ERR_INVALID_ARGUMENT;
++    n = h->compute_off + NM_ICB_C_NDRANGE - 1u;
++    words[n] = pm4_pkt4_hdr(static_cast<uint16_t>(SP_CS_NDRANGE_0(A7XX, .kerneldim = 3).reg), 7u);
++    n = h->compute_off + NM_ICB_C_GROUPS - 2u;
++    words[n] = pm4_pkt7_hdr(CP_EXEC_CS, 4u);
++    words[skip] = NM_ICB_NOP(total - skip - 1u);
++    return h->vs_count ? nm_a740_pack_ubo_descriptor(va + 4ull * h->vs_table_off, 256u, words + desc) : NM_EMIT_OK;
++}
+ } // extern "C"
+diff --git a/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc b/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
+index fdc3b77..4ba97a3 100644
+--- a/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
++++ b/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
+@@ -12,6 +12,13 @@ static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
+ }
+ @end
+ 
++@interface NMV2IndirectComputeCommand : NSObject <MTLIndirectComputeCommand> {
++@public
++    NMV2IndirectCommandBuffer *_icb;
++    uint32_t *_rec;
++}
++@end
++
+ @implementation NMV2IndirectCommandBuffer
+ + (const char *)nmV2ReferenceIOGPUClassName { return "IOGPUMetalIndirectCommandBuffer"; }
+ - (id<MTLDevice>)device { return _device; }
+@@ -39,13 +46,21 @@ static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
+                       count:(NSUInteger)count
+                     options:(MTLResourceOptions)options {
+     const MTLIndirectCommandType draws = MTLIndirectCommandTypeDraw | MTLIndirectCommandTypeDrawIndexed;
+-    if (!d || count == 0 || (d.commandTypes & ~draws) != 0) return nil;
++    const MTLIndirectCommandType kernels =
++        MTLIndirectCommandTypeConcurrentDispatch | MTLIndirectCommandTypeConcurrentDispatchThreads;
++    if (!d || count == 0 || (d.commandTypes & ~(draws | kernels)) != 0) return nil;
++    const BOOL compute = (d.commandTypes & kernels) != 0;
++    if (compute && (d.commandTypes & draws) != 0) return nil;
+     NmIcbHeader h{};
++    auto record = [&](uint64_t va, uint32_t *words) {
++        return compute ? nm_pm4_a740_icb_compute_record(&h, !d.inheritPipelineState, va, words)
++                       : nm_pm4_a740_icb_render_record(&h, va, words);
++    };
+     if (!d.inheritBuffers) {
+-        h.vs_count = (uint32_t)MIN(d.maxVertexBufferBindCount, 31u);
+-        h.fs_count = (uint32_t)MIN(d.maxFragmentBufferBindCount, 31u);
++        h.vs_count = (uint32_t)MIN(compute ? d.maxKernelBufferBindCount : d.maxVertexBufferBindCount, 31u);
++        h.fs_count = compute ? 0u : (uint32_t)MIN(d.maxFragmentBufferBindCount, 31u);
+     }
+-    if (nm_pm4_a740_icb_render_record(&h, 0ULL, nullptr) != NM_EMIT_OK) return nil;
++    if (record(0ULL, nullptr) != NM_EMIT_OK) return nil;
+     NMV2IndirectCommandBuffer *c = [[NMV2IndirectCommandBuffer alloc] init];
+     c->_device = (id<MTLDevice>)dev;
+     c->_options = options;
+@@ -62,7 +77,7 @@ static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
+     h.records_hi = (uint32_t)(va >> 32);
+     *[c _header] = h;
+     for (NSUInteger i = 0; i < count; ++i) {
+-        if (nm_pm4_a740_icb_render_record(&h, va + i * c->_stride, [c _record:i]) != NM_EMIT_OK) return nil;
++        if (record(va + i * c->_stride, [c _record:i]) != NM_EMIT_OK) return nil;
+     }
+     return c;
+ }
+@@ -73,13 +88,19 @@ static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
+ }
+ 
+ - (id<MTLIndirectRenderCommand>)indirectRenderCommandAtIndex:(NSUInteger)index {
+-    if (index >= _count) return nil;
++    if (index >= _count || [self _header]->compute_off) return nil;
+     NMV2IndirectRenderCommand *r = [[NMV2IndirectRenderCommand alloc] init];
+     r->_icb = self;
+     r->_rec = [self _record:index];
+     return r;
+ }
+-- (id<MTLIndirectComputeCommand>)indirectComputeCommandAtIndex:(NSUInteger)index { (void)index; return nil; }
++- (id<MTLIndirectComputeCommand>)indirectComputeCommandAtIndex:(NSUInteger)index {
++    if (index >= _count || ![self _header]->compute_off) return nil;
++    NMV2IndirectComputeCommand *r = [[NMV2IndirectComputeCommand alloc] init];
++    r->_icb = self;
++    r->_rec = [self _record:index];
++    return r;
++}
+ @end
+ 
+ @implementation NMV2IndirectRenderCommand
+@@ -176,6 +197,178 @@ static void nm_v2_icb_set_pipeline(uint32_t *rec, uint64_t handle) {
+ - (void)reset { _rec[0] = NM_ICB_NOP(_icb->_stride / 4u - 1u); }
+ @end
+ 
++@implementation NMV2IndirectComputeCommand
++- (void)setComputePipelineState:(id<MTLComputePipelineState>)pipelineState {
++    NMV2ComputePipelineState *p = [(id)pipelineState isKindOfClass:[NMV2ComputePipelineState class]]
++                                      ? (NMV2ComputePipelineState *)pipelineState : nil;
++    if (!p || !p->_icbPso || [_icb _header]->compute_off == NM_ICB_C_PSO) return;
++    memcpy(_rec + NM_ICB_C_PSO, p->_icbPso->_icbWords.contents, NM_ICB_C_PSO_WORDS * 4u);
++    NMV2_LOCK_RAW(_icb->_lock) { [_icb->_pipelines addObject:p->_icbPso]; }
++}
++- (void)setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
++    const NmIcbHeader *h = [_icb _header];
++    if (index >= h->vs_count) return;
++    const uint64_t va = nm_v2_icb_buffer_va(buffer, offset);
++    uint32_t *entry = _rec + h->vs_table_off + 2u * index;
++    entry[0] = (uint32_t)va;
++    entry[1] = (uint32_t)(va >> 32);
++}
++- (void)setKernelBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index {
++    (void)stride;
++    [self setKernelBuffer:buffer offset:offset atIndex:index];
++}
++- (void)_dispatch:(MTLSize)groups threads:(MTLSize)threads size:(MTLSize)size local:(MTLSize)l {
++    uint32_t *c = _rec + [_icb _header]->compute_off;
++    const uint32_t params[12] = {
++        (uint32_t)groups.width, (uint32_t)groups.height, (uint32_t)groups.depth, 3u,
++        (uint32_t)threads.width, (uint32_t)threads.height, (uint32_t)threads.depth, 64u,
++        (uint32_t)l.width, (uint32_t)l.height, (uint32_t)l.depth, 6u};
++    memcpy(c + NM_ICB_C_PARAMS, params, sizeof(params));
++    const uint32_t range[7] = {3u | (uint32_t)(l.width - 1u) << 2 | (uint32_t)(l.height - 1u) << 12 | (uint32_t)(l.depth - 1u) << 22,
++                               (uint32_t)size.width, 0u, (uint32_t)size.height, 0u, (uint32_t)size.depth, 0u};
++    memcpy(c + NM_ICB_C_NDRANGE, range, sizeof(range));
++    memcpy(c + NM_ICB_C_GROUPS, params, 12u);
++    _rec[0] = groups.width && groups.height && groups.depth ? NM_ICB_NOP(0u) : NM_ICB_NOP(_icb->_stride / 4u - 1u);
++}
++- (void)concurrentDispatchThreadgroups:(MTLSize)g threadsPerThreadgroup:(MTLSize)l {
++    [self _dispatch:g threads:MTLSizeMake(0, 0, 0)
++               size:MTLSizeMake(g.width * l.width, g.height * l.height, g.depth * l.depth) local:l];
++}
++- (void)concurrentDispatchThreads:(MTLSize)t threadsPerThreadgroup:(MTLSize)l {
++    if (!l.width || !l.height || !l.depth) return;
++    [self _dispatch:MTLSizeMake((t.width + l.width - 1u) / l.width, (t.height + l.height - 1u) / l.height,
++                                (t.depth + l.depth - 1u) / l.depth)
++            threads:t size:t local:l];
++}
++- (void)setBarrier { _rec[NM_ICB_C_BARRIER] = NM_ICB_WFI; }
++- (void)clearBarrier { _rec[NM_ICB_C_BARRIER] = NM_ICB_NOP(0u); }
++- (void)setImageblockWidth:(NSUInteger)width height:(NSUInteger)height { (void)width; (void)height; }
++- (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index { (void)length; (void)index; }
++- (void)setStageInRegion:(MTLRegion)region { (void)region; }
++- (void)reset { _rec[0] = NM_ICB_NOP(_icb->_stride / 4u - 1u); }
++@end
++
++// The commands that run a range which the GPU wrote, see nm_pm4_a740_icb_indirect_range.
++static NMV2TransientBO *nm_v2_icb_indirect_range(NMV2CommandBuffer *cb, NMV2IndirectCommandBuffer *c, NMV2Buffer *r,
++                                                 NSUInteger offset, uint32_t *setup, uint32_t *parts) {
++    if ((offset & 3u) || offset + 8u > r->_length ||
++        nm_pm4_a740_icb_indirect_range([c _header], (uint32_t)c->_count, 0ULL, 0ULL, nullptr, setup, parts) != NM_EMIT_OK) {
++        return nil;
++    }
++    NMV2DeviceState *st = nm_v2_cb_device_state(cb);
++    NMV2TransientBO *bo = nm_v2_alloc_pooled_staging_bo_state(st, nullptr, 0, 4u * (*setup + 16u * *parts), NO);
++    if (!bo || !bo->_res.cpu_ptr ||
++        nm_pm4_a740_icb_indirect_range([c _header], (uint32_t)c->_count, r->_res.gpu_va + offset, bo->_res.gpu_va,
++                                       (uint32_t *)bo->_res.cpu_ptr, setup, parts) != NM_EMIT_OK) {
++        NMV2_LOCK(cb) { cb->_error = nm_make_error(NM_V2_ERR_BACKEND, @"indirect command range failed"); }
++        return nil;
++    }
++    nm_v2_resource_mark_cpu_written(st->_dev, bo->_res.token_id, bo->_res.token_generation, bo->_res.token_kind, bo->_res.token_flags);
++    nm_v2_cb_retain_fast(cb, bo);
++    nm_v2_cb_retain_fast(cb, r);
++    for (const NmV2ResourceInfo &x : {r->_res, c->_buf->_res}) { // 0x1000: read by the CP
++        nm_v2_batch_use_resource(cb->_batch, x.token_id, x.token_generation, x.token_kind, x.token_flags, 0x1000u);
++    }
++    return bo;
++}
++
++@implementation NMV2ComputeCommandEncoder (IndirectCommands)
++- (BOOL)_runRecordsIn:(const NmV2ResourceInfo &)res offset:(uint64_t)offset bytes:(uint64_t)bytes {
++    const uint64_t maxBytes = 1ULL << 21;
++    for (uint64_t at = 0; at < bytes; at += maxBytes) {
++        const int32_t rc = nm_v2_batch_dispatch_compute_indirect_ex2(
++            _cmdBuf->_batch, res.token_id, res.token_generation, res.token_kind, res.token_flags, offset + at,
++            (uint32_t)(MIN(bytes - at, maxBytes) / 4u), 0u, 0u, 0xFCu,
++            nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, 0u, nullptr, 0u, 0u, 0u, 0u, 0u, 0u);
++        if (rc != NM_V2_OK) {
++            NMV2_LOCK(_cmdBuf) { _cmdBuf->_error = nm_make_error(rc, @"indirect commands failed"); }
++            return NO;
++        }
++    }
++    return YES;
++}
++
++// What the commands inherit goes in as one more record in front of them, which dispatches nothing.
++- (BOOL)_runInheritedState:(NMV2IndirectCommandBuffer *)c pipeline:(NMV2ComputePipelineState *)p {
++    NmIcbHeader h{};
++    h.vs_count = c->_inheritBuffers ? 31u : 0u;
++    if (nm_pm4_a740_icb_compute_record(&h, true, 0ULL, nullptr) != NM_EMIT_OK) return NO;
++    NMV2DeviceState *st = nm_v2_cb_device_state(_cmdBuf);
++    NMV2TransientBO *bo = nm_v2_alloc_pooled_staging_bo_state(st, nullptr, 0, h.stride, NO);
++    if (!bo || !bo->_res.cpu_ptr) return NO;
++    nm_v2_cb_retain_fast(_cmdBuf, bo);
++    uint32_t *rec = (uint32_t *)bo->_res.cpu_ptr;
++    if (nm_pm4_a740_icb_compute_record(&h, true, bo->_res.gpu_va, rec) != NM_EMIT_OK) return NO;
++    if (p) memcpy(rec + NM_ICB_C_PSO, p->_icbWords.contents, NM_ICB_C_PSO_WORDS * 4u);
++    for (uint32_t i = 0; i < h.vs_count; ++i) {
++        const NmV2ResourceInfo *r = _boundBuffers[i] ? &_boundBuffers[i]->_res
++                                  : _boundTransientBuffers[i] ? &_boundTransientBuffers[i]->_res : nullptr;
++        if (!r) continue;
++        nm_v2_batch_use_resource(_cmdBuf->_batch, r->token_id, r->token_generation, r->token_kind, r->token_flags,
++                                 1u | nm_v2_compute_use_res_flag());
++        const uint64_t va = r->gpu_va + _boundOffsets[i];
++        rec[h.vs_table_off + 2u * i] = (uint32_t)va;
++        rec[h.vs_table_off + 2u * i + 1u] = (uint32_t)(va >> 32);
++    }
++    rec[0] = NM_ICB_NOP(0u);
++    rec[h.compute_off + NM_ICB_C_GROUPS - 2u] = NM_ICB_NOP(4u);
++    nm_v2_resource_mark_cpu_written(st->_dev, bo->_res.token_id, bo->_res.token_generation, bo->_res.token_kind, bo->_res.token_flags);
++    return [self _runRecordsIn:bo->_res offset:0 bytes:h.stride];
++}
++
++- (void)_execute:(NMV2IndirectCommandBuffer *)c commands:(BOOL (^)(void))commands {
++    NMV2ComputePipelineState *p = _pipeline ? _pipeline->_icbPso : nil;
++    if ((c->_inheritPipeline && !p) || ![c _header]->compute_off) {
++        NMV2_LOCK(_cmdBuf) {
++            _cmdBuf->_error = nm_make_error(NM_V2_ERR_INVALID_ARG, @"no compute pipeline that supports indirect command buffers");
++        }
++        return;
++    }
++    if (p) nm_v2_cb_retain_fast(_cmdBuf, p);
++    nm_v2_cb_retain_fast(_cmdBuf, c);
++    nm_v2_cb_retain_fast(_cmdBuf, c->_buf);
++    // What the commands touch is known to nobody here.
++    [self memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
++    if ((!c->_inheritBuffers && !c->_inheritPipeline) || [self _runInheritedState:c pipeline:c->_inheritPipeline ? p : nil]) {
++        (void)commands();
++    }
++    [self memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
++    _cmdBuf->_hasGpuCommands = YES;
++    _computePipelineDirty = _csBindlessDirty = YES;
++    _csHasEmittedBindless = _hasLastDpWords = NO;
++    _lastCsBindlessPso = nil;
++    _csDirtyBufMask = ~0u;
++}
++
++- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer withRange:(NSRange)range {
++    NMV2IndirectCommandBuffer *c = nm_v2_as_icb(indirectCommandBuffer);
++    if (!_cmdBuf || !_cmdBuf->_batch || !c || range.length == 0 || range.location > c->_count ||
++        range.length > c->_count - range.location) {
++        return;
++    }
++    [self _execute:c commands:^{
++        return [self _runRecordsIn:c->_buf->_res offset:sizeof(NmIcbHeader) + range.location * (uint64_t)c->_stride
++                             bytes:range.length * (uint64_t)c->_stride];
++    }];
++}
++
++- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer
++                 indirectBuffer:(id<MTLBuffer>)indirectRangeBuffer
++           indirectBufferOffset:(NSUInteger)offset {
++    NMV2IndirectCommandBuffer *c = nm_v2_as_icb(indirectCommandBuffer);
++    NMV2Buffer *r = nm_v2_as_buffer(indirectRangeBuffer);
++    if (!_cmdBuf || !_cmdBuf->_batch || !c || !r) return;
++    uint32_t setup = 0u, parts = 0u;
++    NMV2TransientBO *bo = nm_v2_icb_indirect_range(_cmdBuf, c, r, offset, &setup, &parts);
++    if (!bo) return;
++    [self _execute:c commands:^{
++        BOOL ok = [self _runRecordsIn:bo->_res offset:64u * parts bytes:4u * setup];
++        for (uint32_t i = 0; ok && i < parts; ++i) ok = [self _runRecordsIn:bo->_res offset:64u * i bytes:64u];
++        return ok;
++    }];
++}
++@end
++
+ @implementation NMV2RenderCommandEncoder (IndirectCommands)
+ // Nothing the emitter or this encoder tracks survives a range of indirect commands, or a change of `_pipeline`
+ // behind the setters' back.
+@@ -284,24 +477,10 @@ static void nm_v2_icb_set_pipeline(uint32_t *rec, uint64_t handle) {
+            indirectBufferOffset:(NSUInteger)offset {
+     NMV2IndirectCommandBuffer *c = nm_v2_as_icb(indirectCommandBuffer);
+     NMV2Buffer *r = nm_v2_as_buffer(indirectRangeBuffer);
+-    if (_ended || !_slots || !_cmdBuf || !_cmdBuf->_batch || !c || !r || (offset & 3u) || offset + 8u > r->_length) return;
++    if (_ended || !_slots || !_cmdBuf || !_cmdBuf->_batch || !c || !r) return;
+     uint32_t setup = 0u, parts = 0u;
+-    if (nm_pm4_a740_icb_indirect_range([c _header], (uint32_t)c->_count, 0ULL, 0ULL, nullptr, &setup, &parts) != NM_EMIT_OK) return;
+-    const uint32_t bytes = 4u * (setup + 16u * parts);
+-    NMV2DeviceState *st = nm_v2_cb_device_state(_cmdBuf);
+-    NMV2TransientBO *bo = nm_v2_alloc_pooled_staging_bo_state(st, nullptr, 0, bytes, NO);
+-    if (!bo || !bo->_res.cpu_ptr ||
+-        nm_pm4_a740_icb_indirect_range([c _header], (uint32_t)c->_count, r->_res.gpu_va + offset, bo->_res.gpu_va,
+-                                       (uint32_t *)bo->_res.cpu_ptr, &setup, &parts) != NM_EMIT_OK) {
+-        [self _recordError:NM_V2_ERR_BACKEND message:@"indirect command range failed"];
+-        return;
+-    }
+-    nm_v2_resource_mark_cpu_written(st->_dev, bo->_res.token_id, bo->_res.token_generation, bo->_res.token_kind, bo->_res.token_flags);
+-    nm_v2_cb_retain_fast(_cmdBuf, bo);
+-    nm_v2_cb_retain_fast(_cmdBuf, r);
+-    for (const NmV2ResourceInfo &x : {r->_res, c->_buf->_res}) { // 0x1000: read by the CP
+-        nm_v2_batch_use_resource(_cmdBuf->_batch, x.token_id, x.token_generation, x.token_kind, x.token_flags, 0x1000u);
+-    }
++    NMV2TransientBO *bo = nm_v2_icb_indirect_range(_cmdBuf, c, r, offset, &setup, &parts);
++    if (!bo) return;
+     [self _execute:c commands:^{
+         BOOL ok = [self _runRecordsIn:bo->_res offset:64u * parts bytes:4u * setup prim:NM_ICB_PRIM_KEEP_STATE];
+         for (uint32_t i = 0; ok && i < parts; ++i) {
+@@ -337,14 +516,15 @@ static void nm_v2_icb_set_pipeline(uint32_t *rec, uint64_t handle) {
+     NMV2_LOCK_RAW(d->_lock) { [d->_pipelines unionSet:s->_pipelines]; }
+     // Everything but the addresses that point into the record itself.
+     const NmIcbHeader *h = [s _header];
+-    const uint32_t pso = s->_inheritPipeline ? 1u : NM_ICB_R_PARAMS;
+-    const uint32_t parts[][2] = {{0u, pso},
++    const uint32_t pso = s->_inheritPipeline ? 1u : NM_ICB_R_PARAMS, table = h->vs_table_off;
++    const uint32_t kernel[][2] = {{0u, h->compute_off}, {h->compute_off + 8u, NM_ICB_C_END - 8u}, {table, 2u * h->vs_count}};
++    const uint32_t render[][2] = {{0u, pso},
+                                  {NM_ICB_R_RESTART_INDEX, h->draw_off + 8u - NM_ICB_R_RESTART_INDEX},
+                                  {h->vs_table_off, h->fs_table_off - h->vs_table_off + 2u * h->fs_count}};
+     for (NSUInteger i = 0; i < range.length; ++i) {
+         const NSUInteger from = sizeof(NmIcbHeader) + (range.location + i) * s->_stride;
+         const NSUInteger to = sizeof(NmIcbHeader) + (index + i) * d->_stride;
+-        for (const auto &p : parts) {
++        for (const auto &p : h->compute_off ? kernel : render) {
+             if (p[1]) [self copyFromBuffer:s->_buf sourceOffset:from + p[0] * 4u toBuffer:d->_buf destinationOffset:to + p[0] * 4u size:p[1] * 4u];
+         }
+     }
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index f440f22..39b3a25 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -13313,6 +13313,8 @@ struct NMV2FastSpecEntry {
+     uint32_t _subgroupSize;
+     BOOL _usesArgbufSlots;
+     BOOL _usesBufferVaTable;
++    NMV2ComputePipelineState *_icbPso; // supportIndirectCommandBuffers: compiled for indirect commands
++    id<MTLBuffer> _icbWords;           // in that one: its state (icb_layout.h), then its samplers
+     uint32_t _imageblockSampleBytes;
+     uint16_t _mipWriteSlotCount;
+     uint16_t _mipWriteTexIndex;
+@@ -25400,8 +25402,7 @@ static std::shared_ptr<NMV2ArgBufTable> nm_v2_build_argbuf_table_from_struct(MTL
+     }
+ }
+ - (void)setComputePipelineState:(id<MTLComputePipelineState>)pipeline atIndex:(NSUInteger)index {
+-    (void)pipeline;
+-    [self _writeHandle:0ULL expectedKind:kNMV2ArgBufVft atIndex:index];
++    [self _writeHandle:pipeline.gpuResourceID._impl expectedKind:kNMV2ArgBufVft atIndex:index];
+ }
+ - (void)setComputePipelineStates:(const id<MTLComputePipelineState> __nullable [__nonnull])pipelines withRange:(NSRange)range {
+     for (NSUInteger i = 0; i < range.length; ++i) {
+@@ -26073,7 +26074,7 @@ static NMV2VisibleFunctionTable *nm_v2_new_visible_function_table(id<MTLDevice>
+         size.height > (NSUIntegerMax-15u) / (size.width * _imageblockSampleBytes)) return NSUIntegerMax;
+     return (size.width*size.height*_imageblockSampleBytes + 15u) & ~NSUInteger(15);
+ }
+-- (BOOL)supportIndirectCommandBuffers { return NO; }
++- (BOOL)supportIndirectCommandBuffers { return _icbPso != nil; }
+ - (MTLShaderValidation)shaderValidation { return MTLShaderValidationDefault; }
+ - (NSInteger)shaderValidationState { return 0; }
+ - (NSInteger)textureWriteRoundingMode { return 0; }
+@@ -26081,7 +26082,7 @@ static NMV2VisibleFunctionTable *nm_v2_new_visible_function_table(id<MTLDevice>
+ - (uint64_t)uniqueIdentifier { return _shaderRes.token_id ? _shaderRes.token_id : _globalTraceObjectID; }
+ - (uint64_t)gpuHandle { return _shaderRes.gpu_va; }
+ - (uint64_t)gpuAddress { return _shaderRes.gpu_va; }
+-- (MTLResourceID)gpuResourceID { return MTLResourceID{_shaderRes.gpu_va}; }
++- (MTLResourceID)gpuResourceID { return MTLResourceID{_icbPso ? ((NMV2Buffer *)_icbPso->_icbWords)->_res.gpu_va : _shaderRes.gpu_va}; }
+ - (NSUInteger)resourceIndex { return 0; }
+ - (id)reflection {
+     NMV2ComputePipelineReflection *refl = [[NMV2ComputePipelineReflection alloc] init];
+@@ -51468,9 +51469,67 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+                                                                            label:descriptor.label
+                                                                            error:error];
+     if (pso && reflection) *reflection = ((NMV2ComputePipelineState *)pso).reflection;
++    NMV2ComputePipelineState *own = (NMV2ComputePipelineState *)pso;
++    if (own && !own->_icbPso && descriptor.supportIndirectCommandBuffers) {
++        NMV2ComputePipelineState *indirect =
++            (NMV2ComputePipelineState *)[self _newComputePipelineStateWithFunction:descriptor.computeFunction
++                                                                   linkedFunctions:descriptor.linkedFunctions
++                                                                preloadedLibraries:descriptor.preloadedLibraries
++                                                                             label:descriptor.label
++                                                                 localSizeOverride:nullptr
++                                                              globalAddrBufferMask:NM_ICB_GLOBAL_ADDR_MODE
++                                                                             error:error];
++        if (!indirect || ![self _buildIndirectComputeState:indirect]) {
++            if (indirect && error) *error = nm_make_error(NM_V2_ERR_EMIT, @"pipeline state for indirect commands failed");
++            return nil;
++        }
++        NMV2_LOCK_RAW(own->_lock) { own->_icbPso = indirect; }
++    }
+     return pso;
+ }
+ 
++- (BOOL)_buildIndirectComputeState:(NMV2ComputePipelineState *)pso {
++    if (pso->_icbWords) return YES;
++    const NSUInteger samplers = pso->_inlineSamplerCount ? NM_A740_BINDLESS_SLOT_COUNT * NM_A740_BINDLESS_DESC_BYTES : 0u;
++    const NSUInteger head = (NM_ICB_C_PSO_WORDS * 4u + 63u) & ~63u;
++    id<MTLBuffer> buf = [self newBufferWithLength:head + samplers options:MTLResourceStorageModeShared];
++    uint8_t *at = (uint8_t *)buf.contents;
++    if (!at) return NO;
++    const uint64_t va = ((NMV2Buffer *)buf)->_res.gpu_va, code = pso->_shaderRes.gpu_va;
++    for (uint32_t i = 0; i < pso->_inlineSamplerCount; ++i) {
++        const NMV2InlineSamplerSlot &is = pso->_inlineSamplers[i];
++        if (is.slot < NM_A740_BINDLESS_SLOT_COUNT) memcpy(at + head + is.slot * NM_A740_BINDLESS_DESC_BYTES, is.dwords, NM_A740_BINDLESS_DESC_BYTES);
++    }
++    NmIcbComputePipeline d{};
++    d.shader_va = code;
++    d.pvtmem_va = pso->_pvtmemBO ? pso->_pvtmemBO->_res.gpu_va : 0ULL;
++    d.imm_va = code + pso->_immWordsOffset;
++    d.ubo_va = code + pso->_constantDataOffset;
++    d.bindless_va = samplers ? va + head : 0ULL;
++    d.constlen_vec4s = pso->_constlenVec4s;
++    d.instrlen = pso->_instrlenBlocks;
++    d.full_regs = pso->_fullRegs;
++    d.half_regs = pso->_halfRegs;
++    d.branchstack = pso->_branchstack;
++    d.shared_size_bytes = pso->_sharedSizeBytes;
++    d.threadsize_mode = pso->_threadsizeMode;
++    d.reflect_flags = pso->_reflectFlags | (pso->_pvtmemPerWave ? 1u << 7 : 0u);
++    d.local_id_regid = pso->_localIdRegid;
++    d.wgid_constid = pso->_wgidConstid;
++    d.pvtmem_size_per_item = pso->_pvtmemSizePerItem;
++    d.pvtmem_total_size = pso->_pvtmemTotalSize;
++    d.imm_offset_vec4 = pso->_immConstOffsetVec4;
++    d.imm_vec4s = pso->_immWordsVec4s;
++    d.imm = (const uint8_t *)pso->_immWords.bytes;
++    d.imm_bytes = (uint32_t)pso->_immWords.length;
++    d.ubo_index = (uint32_t)pso->_constsUboIdx;
++    d.ubo_bytes = pso->_constsUboIdx >= 0 ? pso->_constantDataSize : 0u;
++    if (nm_pm4_a740_compile_icb_compute_pipeline(&d, (uint32_t *)at) != NM_EMIT_OK) return NO;
++    (void)buf.contents;
++    pso->_icbWords = buf;
++    return YES;
++}
++
+ - (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
+                             completionHandler:(MTLNewComputePipelineStateCompletionHandler)completionHandler {
+     nm_v2_dispatch_async_compile(^{
+@@ -53878,7 +53937,7 @@ static void nm_v2_fill_base_limits(id device);
+ - (BOOL)supportsIndirectTessellation { return NO; }
+ - (BOOL)supportsIndirectStageInRegion { return NO; }
+ - (BOOL)supportsGFXIndirectCommandBuffers { return YES; }
+-- (BOOL)supportsCMPIndirectCommandBuffers { return NO; }
++- (BOOL)supportsCMPIndirectCommandBuffers { return YES; }
+ - (BOOL)supports3DBCTextures { return NO; }
+ - (BOOL)supportsBinaryLibraries { return NO; }
+ - (BOOL)supportsStatefulDynamicLibraries { return NO; }
+diff --git a/schema/include/native_metal/icb_layout.h b/schema/include/native_metal/icb_layout.h
+index 035fef4..6efe3cc 100644
+--- a/schema/include/native_metal/icb_layout.h
++++ b/schema/include/native_metal/icb_layout.h
+@@ -13,6 +13,9 @@
+  *   vfd_off       4 per vertex buffer (VFD_VERTEX_BUFFER_BASE, SIZE)
+  *   draw_off      the draw
+  *   ...           CP_NOP over the rest: two UBO descriptors and the buffer address tables they describe
++ *
++ * Compute record: the same CP_NOP, a CP_WAIT_FOR_IDLE if the command has a barrier, the state of the pipeline
++ * (NM_ICB_C_PSO_WORDS, unless the encoder's is used), the rest at compute_off + NM_ICB_C_*, the table.
+  */
+ #define NM_ICB_DESC_SET 4u /* bindless set of the address tables: slot 0 vertex or kernel, slot 1 fragment */
+ #define NM_ICB_GLOBAL_ADDR_MODE 0x80000000u /* global_addr_buffer_mask: compile for indirect commands */
+@@ -30,6 +33,17 @@ enum {
+     NM_ICB_R_VFD = 33
+ };
+ 
++enum {
++    NM_ICB_C_BARRIER = 1, /* these two from the start of the record */
++    NM_ICB_C_PSO = 2,
++    NM_ICB_C_PARAMS = 12, /* 16 driver parameters */
++    NM_ICB_C_NDRANGE = 29,
++    NM_ICB_C_GROUPS = 38,
++    NM_ICB_C_END = 41,
++    NM_ICB_C_PSO_WORDS = 96
++};
++#define NM_ICB_WFI 0x70268000u /* CP_WAIT_FOR_IDLE */
++
+ #define NM_ICB_NOP(n) (0x70100000u | (n) | (nm_icb_parity(n) << 15)) /* CP_NOP with n payload dwords */
+ static inline uint32_t nm_icb_parity(uint32_t v) {
+     v ^= v >> 16; v ^= v >> 8; v ^= v >> 4;
+@@ -50,5 +64,6 @@ typedef struct NmIcbHeader {
+     uint32_t draw_off;
+     uint32_t vs_table_off, fs_table_off;
+     uint32_t vs_count, fs_count;
+-    uint32_t reserved[7];
++    uint32_t compute_off; /* of a compute record, else 0 */
++    uint32_t reserved[6];
+ } NmIcbHeader;

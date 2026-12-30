@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 05:52:06 +0000
+Subject: [PATCH 31/35] 16-bit SNORM tile stores, zero fill of multisampled
+ textures
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/src/gmem_a740.cpp                |  3 +++
+ .../NativeAdrenoMetalV2.mm                    | 20 +++++++++++++++----
+ 2 files changed, 19 insertions(+), 4 deletions(-)
+
+diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
+index f1cb057..04893d0 100644
+--- a/cpp/pm4-a740/src/gmem_a740.cpp
++++ b/cpp/pm4-a740/src/gmem_a740.cpp
+@@ -1087,6 +1087,9 @@ enum a6xx_2d_ifmt map_gmem_a2d_ifmt(uint16_t fmt, bool srgb) {
+         case NM_FMT_R16_UNORM:
+         case NM_FMT_RG16_UNORM:
+         case NM_FMT_RGBA16_UNORM:
++        case NM_FMT_R16_SNORM:
++        case NM_FMT_RG16_SNORM:
++        case NM_FMT_RGBA16_SNORM:
+         case NM_FMT_R32_FLOAT:
+         case NM_FMT_RG32_FLOAT:
+         case NM_FMT_RGBA32_FLOAT:
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 6df98de..1c10e6d 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -36227,10 +36227,22 @@ static BOOL nm_v2_blit_level_geometry(NMV2Texture *t, NSUInteger level, NSUInteg
+         return;
+     }
+     if (d->_desc && d->_desc.sampleCount > 1) {
+-        NMV2_LOCK(_cmdBuf) {
+-            _cmdBuf->_error = nm_make_error(NM_V2_ERR_UNSUPPORTED,
+-                                            @"copyFromBuffer:toTexture: MSAA textures are unsupported");
+-        }
++        // Metal does not define this copy; WebKit fills a new texture with zeros this way.
++        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
++        const MTLPixelFormat pf = d->_desc.pixelFormat;
++        const BOOL both = pf == MTLPixelFormatDepth32Float_Stencil8 || pf == MTLPixelFormatDepth24Unorm_Stencil8;
++        const BOOL stencil = both ? (options & MTLBlitOptionStencilFromDepthStencil) != 0 : pf == MTLPixelFormatStencil8;
++        const BOOL depth = both ? !stencil : (pf == MTLPixelFormatDepth32Float || pf == MTLPixelFormatDepth16Unorm);
++        MTLRenderPassAttachmentDescriptor *a = depth ? (MTLRenderPassAttachmentDescriptor *)rp.depthAttachment
++            : stencil ? (MTLRenderPassAttachmentDescriptor *)rp.stencilAttachment
++                      : (MTLRenderPassAttachmentDescriptor *)rp.colorAttachments[0];
++        a.texture = d;
++        a.slice = destinationSlice;
++        a.loadAction = MTLLoadActionClear;
++        a.storeAction = MTLStoreActionStore;
++        if (depth) rp.depthAttachment.clearDepth = 0.0;
++        if (!depth && !stencil) rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
++        [[_cmdBuf renderCommandEncoderWithDescriptor:rp] endEncoding];
+         return;
+     }
+     const uint16_t fmt = d->_nmPixelFormat ? d->_nmPixelFormat : nm_v2_map_mtl_pixel_format((uint64_t)d->_desc.pixelFormat);

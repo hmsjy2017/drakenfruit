@@ -20,7 +20,7 @@ The result is `work/esp`, the contents of the EFI partition. `tools/build.sh` ha
 | `sources` | Takes one archive with all pinned sources from the release. `UPSTREAM=1` clones each from its own site |
 | `kernel` | XNU with patches, IOKit families and the drivers, linked into one kernel cache. Apple's extensions come from the kernel cache of the IPSW |
 | `efi` | UniXNU.efi and DarwinBoot.efi |
-| `payload` | Trust caches, device tree, firmware, programs for macOS, boot logo |
+| `payload` | Trust caches, device tree, firmware, programs for macOS, boot logo. `GPU=vulkan` takes Metal through Vulkan instead of the native driver |
 
 `payload` needs two things from elsewhere: `userland.tar.zst`, which comes from the release, and two files of the same macOS version that
 are patched on the spot, `bluetoothd` and `PlistFile` ([why](hardware.md)). Give the root of a macOS system volume in `SYSTEM`; the installer
@@ -35,7 +35,7 @@ To put a new kernel on a board that is running Linux:
 
 ## On a Mac
 
-Programs that run inside macOS (the Metal plug-in, the CoreAudio plug-in, Wi-Fi and Bluetooth daemons) need Apple's SDK. The release has
+Programs that run inside macOS (the two Metal plug-ins, the CoreAudio plug-in, Wi-Fi and Bluetooth daemons) need Apple's SDK. The release has
 them. To change them run `make userland` on an Apple silicon Mac; the comment in `tools/build-userland.sh` lists what it needs, and the
 GitHub workflow *userland* does the same on GitHub's machines. Copy the result to `work/userland`.
 
@@ -63,7 +63,7 @@ from its origin with `UPSTREAM=1`. `tools/release.sh DIRECTORY` makes fresh copi
 | `install.sh`, `installer/` | the installer and its helpers |
 | `device/` | the UniXNU board description: `board.toml`, device tree, drivers (`package/`), patches, Wi-Fi |
 | `device/vendor/sheng/` | files taken from the UniXNU port for another Qualcomm device |
-| `patches/` | changes to UniXNU itself, metal2vulkan, Turnip and AdrenoMetal |
+| `patches/` | changes to UniXNU itself, metal2vulkan, Turnip, AdrenoMetal and NativeMetal |
 | `audio/`, `bluetooth/`, `wifi/` | parts that run inside macOS |
 | `docker/`, `tools/` | toolchain and scripts |
 

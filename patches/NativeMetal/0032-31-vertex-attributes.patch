@@ -1,0 +1,268 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 06:00:59 +0000
+Subject: [PATCH 32/35] 31 vertex attributes
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h   |  2 +-
+ cpp/pm4-a740/src/emitter.cpp                    | 12 ++++++------
+ cpp/pm4-a740/src/sysmem_3d.cpp                  | 12 ++++++------
+ objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm |  4 ++--
+ rust/metal-plan/src/batch_builder.rs            |  2 +-
+ rust/native-metal-v2-ffi/src/lib.rs             | 12 ++++++------
+ schema/include/native_metal/command_batch.h     |  4 ++--
+ schema/rust/src/command_batch.rs                |  4 ++--
+ schema/tests/schema_layout_test.cpp             |  2 +-
+ 9 files changed, 27 insertions(+), 27 deletions(-)
+
+diff --git a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+index b0adbcd..5543a7b 100644
+--- a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
++++ b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+@@ -252,7 +252,7 @@ typedef struct NmIcbPipelineExtra {
+         uint64_t ubo_va;
+     } stage[2];
+     uint32_t attr_count;
+-    NmVertexAttributeDesc attrs[16]; /* buffer_index is the Metal buffer index */
++    NmVertexAttributeDesc attrs[31]; /* buffer_index is the Metal buffer index */
+     uint32_t stride[31], step_rate[31];
+     uint64_t bindless_va[2];  /* descriptors that belong to the pipeline (constexpr samplers), sets 0 and 1 */
+     uint32_t inherited_words; /* out: length without those, for a pipeline that comes from the encoder */
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 4987254..8ec78c8 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -1723,7 +1723,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+         uint32_t last_vi_len = 0u;
+         uint32_t last_vi_attr_count = 0u;
+         uint32_t last_vi_instanced_mask = 0u;
+-        NmVertexAttributeDesc last_vi_attrs[16]{};
++        NmVertexAttributeDesc last_vi_attrs[31]{};
+         bool last_bl_valid[8]{};
+         uint64_t last_bl_va[8]{};
+         uint32_t last_bl_seg = 0u;
+@@ -3167,8 +3167,8 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                     }
+                 }
+                 bool attrs_same = false;
+-                uint32_t cur_instanced_mask = 0u; // bit 16: some step rate is above 1
+-                if (vi.binding_count <= 16u && vi.attr_count <= 16u) {
++                uint32_t cur_instanced_mask = 0u; // bit 31: some step rate is above 1
++                if (vi.binding_count <= 16u && vi.attr_count <= 31u) {
+                     bool attr_bi_ok = true;
+                     for (uint32_t i = 0; i < vi.attr_count; ++i) {
+                         const uint32_t bi = vi.attrs[i].buffer_index;
+@@ -3177,10 +3177,10 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                             break;
+                         }
+                         if (vi.bindings[bi].step_function != 0u) {
+-                            cur_instanced_mask |= (1u << i) | (vi.bindings[bi].step_function > 1u ? 1u << 16 : 0u);
++                            cur_instanced_mask |= (1u << i) | (vi.bindings[bi].step_function > 1u ? 1u << 31 : 0u);
+                         }
+                     }
+-                    if (attr_bi_ok && !(cur_instanced_mask >> 16) &&
++                    if (attr_bi_ok && !(cur_instanced_mask >> 31) &&
+                         pstate.last_vi_valid &&
+                         vi.attr_count == pstate.last_vi_attr_count &&
+                         cur_instanced_mask == pstate.last_vi_instanced_mask &&
+@@ -12209,7 +12209,7 @@ NmEmitStatus nm_pm4_a740_compile_icb_pipeline(
+     const NmRenderPipelineExt2Payload *ext2,
+     NmIcbPipelineExtra *extra,
+     uint32_t *out_words, uint32_t out_capacity_words, uint32_t *out_word_count) {
+-    if (!pl || !extra || !out_words || !out_word_count || extra->attr_count > 16u) {
++    if (!pl || !extra || !out_words || !out_word_count || extra->attr_count > 31u) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+     using namespace nm::pm4;
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index 1cdc91a..c940471 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -4107,7 +4107,7 @@ NmEmitStatus emit_vertex_fetch_state(IbWriter &writer, const NmVertexAttributeDe
+         uint32_t step_val;
+         uint32_t dest_reg;
+         uint32_t dest_val;
+-    } attrs[16]{};
++    } attrs[31]{};
+     for (uint32_t i = 0; i < attr_count; ++i) {
+         const auto &a = attrs_in[i];
+         const uint32_t dst_reg = a.dst_regid & 0xFFu;
+@@ -4161,10 +4161,10 @@ NmEmitStatus emit_vertex_fetch_state(IbWriter &writer, const NmVertexAttributeDe
+     if (st != NM_EMIT_OK) return st;
+ 
+     // All VFD_FETCH_INSTR(i) regs are contiguous at REG_A6XX_VFD_FETCH_INSTR_INSTR(0) + 2*i
+-    // (INSTR, STEP_RATE). Coalesce into one PKT4 (max 32 dwords < 127 PKT4 limit).
++    // (INSTR, STEP_RATE). Coalesce into one PKT4 (max 62 dwords < 127 PKT4 limit).
+     if (attr_count > 0) {
+-        uint32_t fi_all[16 * 2];
+-        uint32_t dest_vals[16];
++        uint32_t fi_all[31 * 2];
++        uint32_t dest_vals[31];
+         for (uint32_t i = 0; i < attr_count; ++i) {
+             fi_all[i * 2u + 0u] = attrs[i].instr_val;
+             fi_all[i * 2u + 1u] = attrs[i].step_val;
+@@ -4179,7 +4179,7 @@ NmEmitStatus emit_vertex_fetch_state(IbWriter &writer, const NmVertexAttributeDe
+ }
+ 
+ NmEmitStatus emit_vertex_input_state(IbWriter &writer, const NmVertexInputPayload &pl) {
+-    if (pl.binding_count > 16 || pl.attr_count > 16) {
++    if (pl.binding_count > 16 || pl.attr_count > 31) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+     // Validate all bindings and attributes before emitting any PM4 words.
+@@ -4219,7 +4219,7 @@ NmEmitStatus emit_vertex_input_state(IbWriter &writer, const NmVertexInputPayloa
+ }
+ 
+ NmEmitStatus emit_vertex_input_buffers_only(IbWriter &writer, const NmVertexInputPayload &pl) {
+-    if (pl.binding_count > 16 || pl.attr_count > 16) {
++    if (pl.binding_count > 16 || pl.attr_count > 31) {
+         return NM_EMIT_ERR_INVALID_ARGUMENT;
+     }
+     for (uint32_t i = 0; i < pl.binding_count; ++i) {
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 1c10e6d..a440d86 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -13462,7 +13462,7 @@ struct NMV2FastSpecEntry {
+ @end
+ 
+ static constexpr uint32_t kNMV2MaxVertexBindings = 16;
+-static constexpr uint32_t kNMV2MaxVertexAttrs = 16;
++static constexpr uint32_t kNMV2MaxVertexAttrs = 31;
+ 
+ @interface NMV2RenderPipelineState : NMV2Object <MTLRenderPipelineState> {
+ @public
+@@ -53684,7 +53684,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+     // the full VS exports non-position varyings that can be stripped during HW-VSC binning.
+     if (!binFromCache && isA750Pso && !sDisableSds && !sDisableBinningVsBuild && sdsWritten > 0u && linkedFromAir &&
+         vsFn->_hasAirCompiled && vsHasAirSource &&
+-        vsFn->_airCompiled.reflection.output_count > 1u) {
++        vsFn->_airCompiled.reflection.output_count > 1u && attrCount <= 16u) {
+         NMV2Function *binVs = nil;
+         BOOL needCompileBin = NO;
+         NMV2_LOCK(vsFn) {
+diff --git a/rust/metal-plan/src/batch_builder.rs b/rust/metal-plan/src/batch_builder.rs
+index 13e2c64..437a232 100644
+--- a/rust/metal-plan/src/batch_builder.rs
++++ b/rust/metal-plan/src/batch_builder.rs
+@@ -2036,7 +2036,7 @@ impl CommandPlan {
+         if self.active_pass_id == 0 {
+             return Err(PlanError::PassNotOpen);
+         }
+-        if bindings.len() > 16 || attrs.len() > 16 {
++        if bindings.len() > 16 || attrs.len() > 31 {
+             return Err(EmitStatus::InvalidArgument.into());
+         }
+         if !binding_sizes.is_empty() && binding_sizes.len() != bindings.len() {
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index aa0816c..81a5a09 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -7178,11 +7178,11 @@ pub extern "C" fn nm_v2_batch_set_vertex_buffers(
+ }
+ 
+ /// Vertex bindings and attributes copied from the FFI arrays into fixed-size storage (at most
+-/// 16 of each), so recording them needs no heap list.
++/// 16 bindings and 31 attributes), so recording them needs no heap list.
+ struct VertexInput {
+     bindings: [VertexBufferBindingSpec; 16],
+     sizes: [u64; 16],
+-    attrs: [VertexAttributeSpec; 16],
++    attrs: [VertexAttributeSpec; 31],
+     binding_count: usize,
+     has_sizes: bool,
+     attr_count: usize,
+@@ -7197,7 +7197,7 @@ impl VertexInput {
+         attr_count: u32,
+     ) -> Result<Self, i32> {
+         if binding_count > 16
+-            || attr_count > 16
++            || attr_count > 31
+             || (binding_count > 0 && bindings.is_null())
+             || (attr_count > 0 && attrs.is_null())
+         {
+@@ -7216,7 +7216,7 @@ impl VertexInput {
+                 offset: 0,
+                 format: VertexFormat::Float4,
+                 dst_regid: 0,
+-            }; 16],
++            }; 31],
+             binding_count: binding_count as usize,
+             has_sizes: !binding_sizes.is_null(),
+             attr_count: attr_count as usize,
+@@ -7279,7 +7279,7 @@ pub extern "C" fn nm_v2_batch_set_vertex_buffers_ex(
+     attr_count: u32,
+ ) -> i32 {
+     guard_ffi(|| {
+-        if batch.is_null() || binding_count > 16 || attr_count > 16 {
++        if batch.is_null() || binding_count > 16 || attr_count > 31 {
+             return NM_V2_ERR_INVALID_ARG;
+         }
+         if (binding_count > 0 && bindings.is_null()) || (attr_count > 0 && attrs.is_null()) {
+@@ -10891,7 +10891,7 @@ fn commit_draw_bundle_slow(batch: *mut NmV2CommandBatch, bnd: &NmV2DrawBundle) -
+ 
+         let vb_args = if (f & NM_V2_DRAW_BUNDLE_VERTEX_BUFFERS) != 0 {
+             if bnd.vertex_binding_count > 16
+-                || bnd.vertex_attr_count > 16
++                || bnd.vertex_attr_count > 31
+                 || (bnd.vertex_binding_count > 0 && bnd.vertex_bindings.is_null())
+                 || (bnd.vertex_attr_count > 0 && bnd.vertex_attrs.is_null())
+             {
+diff --git a/schema/include/native_metal/command_batch.h b/schema/include/native_metal/command_batch.h
+index c26817a..ca328ef 100644
+--- a/schema/include/native_metal/command_batch.h
++++ b/schema/include/native_metal/command_batch.h
+@@ -468,7 +468,7 @@ typedef struct NmVertexInputPayload {
+     uint32_t reserved0;
+     uint32_t reserved1;
+     NmVertexBufferBinding bindings[16];
+-    NmVertexAttributeDesc attrs[16];
++    NmVertexAttributeDesc attrs[31];
+ } NmVertexInputPayload;
+ 
+ typedef struct NmDepthStencilPayload {
+@@ -660,7 +660,7 @@ NM_STATIC_ASSERT(sizeof(NmRenderPipelinePayload) == 192, "NmRenderPipelinePayloa
+ NM_STATIC_ASSERT(sizeof(NmViewportScissorPayload) == 64, "NmViewportScissorPayload must be 64 bytes");
+ NM_STATIC_ASSERT(sizeof(NmVertexBufferBinding) == 24, "NmVertexBufferBinding must be 24 bytes");
+ NM_STATIC_ASSERT(sizeof(NmVertexAttributeDesc) == 16, "NmVertexAttributeDesc must be 16 bytes");
+-NM_STATIC_ASSERT(sizeof(NmVertexInputPayload) == 656, "NmVertexInputPayload must be 656 bytes");
++NM_STATIC_ASSERT(sizeof(NmVertexInputPayload) == 896, "NmVertexInputPayload must be 896 bytes");
+ NM_STATIC_ASSERT(sizeof(NmDepthStencilPayload) == 32, "NmDepthStencilPayload must be 32 bytes");
+ NM_STATIC_ASSERT(sizeof(NmFsPrefetchCmd) == 16, "NmFsPrefetchCmd must be 16 bytes");
+ NM_STATIC_ASSERT(sizeof(NmFsPrefetchPayload) == 80, "NmFsPrefetchPayload must be 80 bytes");
+diff --git a/schema/rust/src/command_batch.rs b/schema/rust/src/command_batch.rs
+index 2a26150..95c679b 100644
+--- a/schema/rust/src/command_batch.rs
++++ b/schema/rust/src/command_batch.rs
+@@ -537,7 +537,7 @@ pub struct NmVertexInputPayload {
+     pub reserved0: u32,
+     pub reserved1: u32,
+     pub bindings: [NmVertexBufferBinding; 16],
+-    pub attrs: [NmVertexAttributeDesc; 16],
++    pub attrs: [NmVertexAttributeDesc; 31],
+ }
+ 
+ #[repr(C)]
+@@ -827,7 +827,7 @@ const _: () = {
+     assert!(size_of::<NmViewportScissorPayload>() == 64 && align_of::<NmViewportScissorPayload>() == 4);
+     assert!(size_of::<NmVertexBufferBinding>() == 24 && align_of::<NmVertexBufferBinding>() == 8);
+     assert!(size_of::<NmVertexAttributeDesc>() == 16 && align_of::<NmVertexAttributeDesc>() == 4);
+-    assert!(size_of::<NmVertexInputPayload>() == 656 && align_of::<NmVertexInputPayload>() == 8);
++    assert!(size_of::<NmVertexInputPayload>() == 896 && align_of::<NmVertexInputPayload>() == 8);
+     assert!(size_of::<NmDepthStencilPayload>() == 32 && align_of::<NmDepthStencilPayload>() == 4);
+     assert!(size_of::<NmFsPrefetchCmd>() == 16 && align_of::<NmFsPrefetchCmd>() == 4);
+     assert!(size_of::<NmFsPrefetchPayload>() == 80 && align_of::<NmFsPrefetchPayload>() == 4);
+diff --git a/schema/tests/schema_layout_test.cpp b/schema/tests/schema_layout_test.cpp
+index 6d8f27a..c64623d 100644
+--- a/schema/tests/schema_layout_test.cpp
++++ b/schema/tests/schema_layout_test.cpp
+@@ -238,7 +238,7 @@ static void test_abi_v1_1_3d_layouts() {
+     static_assert(sizeof(NmViewportScissorPayload) == 64, "NmViewportScissorPayload == 64B");
+     static_assert(sizeof(NmVertexBufferBinding) == 24, "NmVertexBufferBinding == 24B");
+     static_assert(sizeof(NmVertexAttributeDesc) == 16, "NmVertexAttributeDesc == 16B");
+-    static_assert(sizeof(NmVertexInputPayload) == 656, "NmVertexInputPayload == 656B");
++    static_assert(sizeof(NmVertexInputPayload) == 896, "NmVertexInputPayload == 896B");
+     static_assert(sizeof(NmDepthStencilPayload) == 32, "NmDepthStencilPayload == 32B");
+     static_assert(sizeof(NmFsPrefetchCmd) == 16, "NmFsPrefetchCmd == 16B");
+     static_assert(sizeof(NmFsPrefetchPayload) == 80, "NmFsPrefetchPayload == 80B");

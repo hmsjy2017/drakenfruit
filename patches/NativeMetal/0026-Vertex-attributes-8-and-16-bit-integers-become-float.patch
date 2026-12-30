@@ -1,0 +1,254 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 00:45:53 +0000
+Subject: [PATCH 26/35] Vertex attributes: 8 and 16-bit integers become
+ floating point when the shader wants it; a690: RGB10A2Uint render targets;
+ integer clears saturate
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../include/air_to_nir/air_cache_cabi.h       |  2 +-
+ .../include/air_to_nir/air_to_nir.hpp         |  1 +
+ .../include/air_to_nir/air_to_nir_cabi.h      |  5 +++-
+ cpp/air-to-nir/src/air_tess.inc               | 10 ++++---
+ cpp/air-to-nir/src/air_to_nir.cpp             |  1 +
+ cpp/air-to-nir/src/ir3_pipeline.cpp           |  6 +++--
+ cpp/air-to-nir/tests/test_air_v6_unit.cpp     |  2 +-
+ cpp/pm4-a740/src/emitter.cpp                  |  2 +-
+ cpp/pm4-a740/src/gmem_a740.cpp                |  1 +
+ cpp/pm4-a740/src/sysmem_3d.cpp                |  4 ++-
+ .../NativeAdrenoMetalV2.mm                    | 26 ++++++++++++++++---
+ 11 files changed, 46 insertions(+), 14 deletions(-)
+
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_cache_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_cache_cabi.h
+index bc37951..542fb12 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_cache_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_cache_cabi.h
+@@ -10,7 +10,7 @@
+ extern "C" {
+ #endif
+ 
+-#define NM_AIR_CACHE_FORMAT_VERSION UINT32_C(13) /* v13: widen NmAirFuncConstInfo::name to 256 bytes for C++-namespaced Metal FCs */
++#define NM_AIR_CACHE_FORMAT_VERSION UINT32_C(14) /* v14: NM_AIR_ATTRIBUTE_FLOAT */
+ #define NM_AIR_CACHE_KEY_BYTES      UINT32_C(32)
+ #define NM_AIR_CACHE_KEY_HEX_LEN    UINT32_C(65) /* 64 lowercase hex chars + NUL */
+ 
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_to_nir.hpp b/cpp/air-to-nir/include/air_to_nir/air_to_nir.hpp
+index 7fbff2f..9726cce 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir.hpp
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir.hpp
+@@ -120,6 +120,7 @@ struct LoweredReflectionMeta {
+     std::unordered_map<uint32_t, uint32_t> input_interp_by_slot;
+     uint32_t local_size[3] = {0, 0, 0};
+     uint32_t fb_fetch_mask = 0;
++    uint32_t float_attributes = 0; // vertex attributes the shader declares as floating point
+     bool uses_bindless = false;
+     bool uses_discard = false;
+     bool uses_subgroups = false;
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+index f9a48e1..56c50ab 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
++++ b/cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h
+@@ -298,12 +298,15 @@ typedef struct NmAirBinding {
+     char     name[64];
+ } NmAirBinding;
+ 
++#define NM_AIR_ATTRIBUTE_FLOAT UINT32_C(0x10)
++
+ typedef struct NmAirIoSlot {
+     uint32_t location;           /* Metal attribute/varying/color index */
+     uint32_t slot;               /* Mesa gl_vert_attrib / gl_varying_slot / gl_frag_result */
+     uint32_t regid;              /* IR3 hardware register ID */
+     uint32_t inloc;              /* IR3 VPC input location (FS) */
+-    uint32_t compmask;           /* Component bitmask (non-zero on all active inputs & outputs) */
++    uint32_t compmask;           /* Component bitmask (non-zero on all active inputs & outputs);
++                                    vertex attributes: NM_AIR_ATTRIBUTE_FLOAT if the shader wants floating point */
+     uint32_t half;               /* 1 if 16-bit half register */
+     uint32_t sysval;             /* 1 if system value */
+     uint32_t interp_mode;        /* 0=smooth, 1=flat, 2=noperspective */
+diff --git a/cpp/air-to-nir/src/air_tess.inc b/cpp/air-to-nir/src/air_tess.inc
+index 1d7e5de..8ee9e9d 100644
+--- a/cpp/air-to-nir/src/air_tess.inc
++++ b/cpp/air-to-nir/src/air_tess.inc
+@@ -31,7 +31,7 @@
+     }
+ 
+     // The attribute as the vertex fetch would return it: four 32-bit components.
+-    nir_def *tess_fetch(uint32_t fmt, nir_def *va) {
++    nir_def *tess_fetch(uint32_t fmt, nir_def *va, bool as_float) {
+         enum { kFloat, kUint, kSint, kUnorm, kSnorm } kind = kFloat;
+         uint32_t n = 1, bits = 32;
+         nir_def *c[4] = {};
+@@ -95,7 +95,11 @@
+             }
+         }
+         if (fmt == NM_VTX_FMT_UCHAR4_NORM_BGRA) std::swap(c[0], c[2]);
+-        return nir_vec(&b_, c, 4);
++        nir_def *res = nir_vec(&b_, c, 4);
++        // Metal converts 8 and 16-bit integers for a floating point attribute.
++        if (as_float && kind == kUint) return nir_u2f32(&b_, res);
++        if (as_float && kind == kSint) return nir_i2f32(&b_, res);
++        return res;
+     }
+ 
+     nir_def *stage_in_region(bool size) {
+@@ -182,7 +186,7 @@
+                     NM_AIR_TESS_PARAMS_OFFSET + offsetof(NmAirTessParams, vertex_strides) + a.buffer * 4u, 1)));
+         }
+         nir_def *va = nir_iadd(&b_, nir_pack_64_2x32(&b_, tess_param(a.buffer * 8u, 2)), nir_u2u64(&b_, off));
+-        nir_def *v = nir_trim_vector(&b_, tess_fetch(a.format, va), nc);
++        nir_def *v = nir_trim_vector(&b_, tess_fetch(a.format, va, fp), nc);
+         if (bs == 1u) v = nir_ine_imm(&b_, v, 0);
+         else if (bs < 32u) v = fp ? nir_f2fN(&b_, v, bs) : nir_u2uN(&b_, v, bs);
+         out.ssa = v;
+diff --git a/cpp/air-to-nir/src/air_to_nir.cpp b/cpp/air-to-nir/src/air_to_nir.cpp
+index 725eeb9..f35553a 100644
+--- a/cpp/air-to-nir/src/air_to_nir.cpp
++++ b/cpp/air-to-nir/src/air_to_nir.cpp
+@@ -4027,6 +4027,7 @@ private:
+                 get_vec_info(tid, nc, bs, fp);
+                 const uint32_t loc = arg.has_location_index ? arg.location_index : next_vert_attr;
+                 next_vert_attr = std::max(next_vert_attr, loc + 1);
++                if (fp && loc < 32u) meta_.float_attributes |= 1u << loc;
+                 // On Adreno A6XX/A7XX, VFD_DEST_CNTL_INSTR has no HALF_PRECISION bit — VFD always
+                 // unpacks vertex attributes into 32-bit full registers (rN.c). Always load 32-bit
+                 // in NIR and narrow to the target AIR type afterwards (v8 / #403).
+diff --git a/cpp/air-to-nir/src/ir3_pipeline.cpp b/cpp/air-to-nir/src/ir3_pipeline.cpp
+index f3a7d92..67b258c 100644
+--- a/cpp/air-to-nir/src/ir3_pipeline.cpp
++++ b/cpp/air-to-nir/src/ir3_pipeline.cpp
+@@ -13077,9 +13077,11 @@ LoweringResult compile_air_entry_to_ir3(void *mesa_ir3_compiler,
+             format_io_tag(nit->second, slot.name);
+         }
+         if (!slot.sysval) {
+-            if (entry.stage == AirStage::Vertex && slot.slot >= VERT_ATTRIB_GENERIC0)
++            if (entry.stage == AirStage::Vertex && slot.slot >= VERT_ATTRIB_GENERIC0) {
+                 slot.location = slot.slot - VERT_ATTRIB_GENERIC0;
+-            else if (entry.stage == AirStage::Fragment && slot.slot >= VARYING_SLOT_VAR0)
++                if (slot.location < 32u && (res.meta.float_attributes >> slot.location & 1u))
++                    slot.compmask |= NM_AIR_ATTRIBUTE_FLOAT;
++            } else if (entry.stage == AirStage::Fragment && slot.slot >= VARYING_SLOT_VAR0)
+                 slot.location = slot.slot - VARYING_SLOT_VAR0;
+         }
+         res.meta.inputs.push_back(slot);
+diff --git a/cpp/air-to-nir/tests/test_air_v6_unit.cpp b/cpp/air-to-nir/tests/test_air_v6_unit.cpp
+index 8403648..ea6dd8c 100644
+--- a/cpp/air-to-nir/tests/test_air_v6_unit.cpp
++++ b/cpp/air-to-nir/tests/test_air_v6_unit.cpp
+@@ -5951,7 +5951,7 @@ static bool test_sha256_two_part_parity() {
+ }
+ 
+ static bool test_fc_cache_and_v12_cache_key_guards() {
+-    if (NM_AIR_CABI_VERSION != 6u || NM_AIR_CACHE_FORMAT_VERSION != 13u ||
++    if (NM_AIR_CABI_VERSION != 6u || NM_AIR_CACHE_FORMAT_VERSION != 14u ||
+         NM_AIR_MAX_UBO_DIV_SPECS != 8u) {
+         std::fprintf(stderr, "[FAIL] unexpected ABI/cache versions: cabi=%u cache=%u max_ubo=%u\n",
+                      NM_AIR_CABI_VERSION, NM_AIR_CACHE_FORMAT_VERSION, NM_AIR_MAX_UBO_DIV_SPECS);
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 036599f..d8167df 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -3163,7 +3163,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                 if (pstate.binning_only && pstate.bin_vfd_active) {
+                     const uint32_t n_ov = std::min<uint32_t>(vi.attr_count, pstate.bin_vfd_attr_count);
+                     for (uint32_t i = 0; i < n_ov; ++i) {
+-                        vi.attrs[i].dst_regid = pstate.bin_vfd_dst_regid[i];
++                        vi.attrs[i].dst_regid = pstate.bin_vfd_dst_regid[i] | (vi.attrs[i].dst_regid & 0x1000u);
+                     }
+                 }
+                 bool attrs_same = false;
+diff --git a/cpp/pm4-a740/src/gmem_a740.cpp b/cpp/pm4-a740/src/gmem_a740.cpp
+index 4010598..f1cb057 100644
+--- a/cpp/pm4-a740/src/gmem_a740.cpp
++++ b/cpp/pm4-a740/src/gmem_a740.cpp
+@@ -1066,6 +1066,7 @@ enum a6xx_2d_ifmt map_gmem_a2d_ifmt(uint16_t fmt, bool srgb) {
+         case NM_FMT_R16_SINT:
+         case NM_FMT_RG16_UINT:
+         case NM_FMT_RG16_SINT:
++        case NM_FMT_RGB10A2_UINT:
+         case NM_FMT_RGBA16_UINT:
+         case NM_FMT_RGBA16_SINT:
+             return R2D_INT16;
+diff --git a/cpp/pm4-a740/src/sysmem_3d.cpp b/cpp/pm4-a740/src/sysmem_3d.cpp
+index e1045e7..1cdc91a 100644
+--- a/cpp/pm4-a740/src/sysmem_3d.cpp
++++ b/cpp/pm4-a740/src/sysmem_3d.cpp
+@@ -112,6 +112,7 @@ bool is_pure_uint_format(uint16_t fmt) {
+         case NM_FMT_R32_UINT:
+         case NM_FMT_RG16_UINT:
+         case NM_FMT_RGBA8_UINT:
++        case NM_FMT_RGB10A2_UINT:
+         case NM_FMT_RG32_UINT:
+         case NM_FMT_RGBA16_UINT:
+         case NM_FMT_RGBA32_UINT:
+@@ -4111,7 +4112,7 @@ NmEmitStatus emit_vertex_fetch_state(IbWriter &writer, const NmVertexAttributeDe
+         const auto &a = attrs_in[i];
+         const uint32_t dst_reg = a.dst_regid & 0xFFu;
+         const uint32_t shader_wrmask = (a.dst_regid >> 8u) & 0xFu;
+-        if (a.buffer_index >= 32u || a.offset > 0xFFFu || (a.dst_regid & ~0xFFFu) != 0u) {
++        if (a.buffer_index >= 32u || a.offset > 0xFFFu || (a.dst_regid & ~0x1FFFu) != 0u) {
+             return NM_EMIT_ERR_INVALID_ARGUMENT;
+         }
+         bool is_float = true;
+@@ -4121,6 +4122,7 @@ NmEmitStatus emit_vertex_fetch_state(IbWriter &writer, const NmVertexAttributeDe
+         if (hw_vfmt == FMT6_NONE) {
+             return NM_EMIT_ERR_UNSUPPORTED_FEATURE;
+         }
++        if ((a.dst_regid & 0x1000u) != 0u) is_float = true; // the shader wants integers converted
+         const uint32_t step_rate = step_rate_in[a.buffer_index]; // 0 = per vertex
+         // Golden A740 Turnip sets VFD_FETCH_INSTR.UNK30 = 1 on 2,378/2,378 (100%) fetches
+         // (Mesa tu_pipeline.cc:1985) and emits all VFD regs via PKT4 (never CRB).
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index d496e2c..69ac0a5 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -1033,6 +1033,7 @@ static inline BOOL nm_v2_is_uint_format(uint16_t fmt) {
+         case NM_FMT_RG16_UINT:
+         case NM_FMT_RG32_UINT:
+         case NM_FMT_RGBA8_UINT:
++        case NM_FMT_RGB10A2_UINT:
+         case NM_FMT_RGBA16_UINT:
+         case NM_FMT_RGBA32_UINT:
+             return YES;
+@@ -1059,12 +1060,29 @@ static inline BOOL nm_v2_is_sint_format(uint16_t fmt) {
+ }
+ 
+ static inline uint32_t nm_v2_pack_clear_channel(uint16_t fmt, double v) {
++    // The value saturates to what a channel holds; the packers further down only mask it.
++    int bits = 32;
++    switch (fmt) {
++        case NM_FMT_R8_UINT: case NM_FMT_RG8_UINT: case NM_FMT_RGBA8_UINT:
++        case NM_FMT_R8_SINT: case NM_FMT_RG8_SINT: case NM_FMT_RGBA8_SINT:
++            bits = 8;
++            break;
++        case NM_FMT_RGB10A2_UINT:
++            bits = 10;
++            break;
++        case NM_FMT_R16_UINT: case NM_FMT_RG16_UINT: case NM_FMT_RGBA16_UINT:
++        case NM_FMT_R16_SINT: case NM_FMT_RG16_SINT: case NM_FMT_RGBA16_SINT:
++            bits = 16;
++            break;
++        default:
++            break;
++    }
+     if (nm_v2_is_uint_format(fmt)) {
+-        if (v <= 0.0) return 0u;
+-        if (v >= 4294967295.0) return 0xFFFFFFFFu;
+-        return (uint32_t)v;
++        v = fmin(v, (double)((1ull << bits) - 1u));
++        return v > 0.0 ? (uint32_t)v : 0u;
+     }
+     if (nm_v2_is_sint_format(fmt)) {
++        v = fmax(fmin(v, (double)((1ll << (bits - 1)) - 1)), -(double)(1ll << (bits - 1)));
+         if (v <= -2147483648.0) return (uint32_t)INT32_MIN;
+         if (v >= 2147483647.0) return (uint32_t)INT32_MAX;
+         return (uint32_t)(int32_t)v;
+@@ -52166,7 +52184,7 @@ static NMV2Function *nm_v2_make_empty_depth_only_fs(id<MTLDevice> device) {
+                 BOOL foundAttr = NO;
+                 for (uint32_t k = 0; k < vr.input_count && vr.inputs != nullptr; ++k) {
+                     if (!vr.inputs[k].sysval && vr.inputs[k].location == (uint32_t)a) {
+-                        const uint32_t cmask = vr.inputs[k].compmask & 0xFu;
++                        const uint32_t cmask = vr.inputs[k].compmask & (0xFu | NM_AIR_ATTRIBUTE_FLOAT);
+                         attrDstRegid = (vr.inputs[k].regid & 0xFFu) | (cmask << 8u);
+                         foundAttr = YES;
+                         break;

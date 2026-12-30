@@ -1,8 +1,7 @@
 # Benchmarks
 
 The same 16 GB Dragon Q8B, 28 December 2026: macOS 27.3 (26C5035r) with this port against Radxa OS based on Ubuntu 26.04 (kernel 7.0.11,
-Mesa 26.2.7). The GPU runs at 547-690 MHz in macOS ([why](hardware.md#gpu-frequency-and-power)) and at 690 MHz in Linux. Higher is better,
-except for ping.
+Mesa 26.2.7). Browsers and graphics were measured again on 30 December. Higher is better, except for ping.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="img/compute-dark.svg"><img src="img/compute-light.svg" alt="CPU and memory, macOS against Linux; the numbers are in the table below"></picture>
 
@@ -17,21 +16,30 @@ except for ping.
 
 ## Browsers and graphics
 
-| Test | macOS | Linux |
-|---|---|---|
-| Speedometer 3.1, Firefox 162.0.2 | 14.9 | 16.4 |
-| JetStream 2.2, Firefox 162.0.2 | 153 | 170 |
-| MotionMark 1.3.1, Firefox 162.0.2, 60 fps | 184 | 1 099 |
-| Speedometer 3.1, Safari | 15.1 | no Safari |
-| JetStream 2.2, Safari | 190 | no Safari |
-| MotionMark 1.3.1, Safari, full screen, 2560x1440, 60 fps | 1 344 | no Safari |
-| GravityMark 1.89 (1920x1080, 200 000 asteroids; Metal and Vulkan) | 1 644 (9.8 fps) | 2 290 (13.7 fps) |
+30 December 2026, 1920x1080, Metal with the [native driver](hardware.md#native) that is the default since v0.2.0, [through
+Vulkan](hardware.md#through-vulkan) as in the releases before it, and Mesa in Linux. The GPU ran at 690 MHz in both systems.
 
-- Firefox draws far slower in macOS than in Linux and than Safari on the same system, because it uses OpenGL. Here OpenGL is translated to Metal
-  and then to Vulkan, and Apple's part of it makes a new Metal buffer for almost every draw. Each one has to be mapped for the GPU by the
-  kernel: that takes about a third of the time of Firefox's drawing thread, waiting for the GPU to free old ones another seventh.
-- GravityMark stays behind even with the GPU fixed at 690 MHz. Where the rest is lost is not known.
-- MotionMark in Safari is from an earlier build of the same day.
+<picture><source media="(prefers-color-scheme: dark)" srcset="img/graphics-dark.svg"><img src="img/graphics-light.svg" alt="Graphics: native Metal, Metal through Vulkan and Linux; the numbers are in the table below"></picture>
+
+| Test | macOS, native Metal | macOS, Metal through Vulkan | Linux |
+|---|---|---|---|
+| GravityMark 1.89, 200 000 asteroids | 2 038 (12.2 fps) | 1 688 (10.1 fps) | 2 298 (13.8 fps) |
+| MotionMark 1.3.1, Firefox 162.0.2, 60 fps | 814 | 230 | 1 093 |
+| MotionMark 1.3.1, Safari, 60 fps | 1 667 | 1 437 | no Safari |
+| Speedometer 3.1, Firefox 162.0.2 | 16.4 | 14.7 | 15.8 |
+| Speedometer 3.1, Safari | 15.1 | 15.1 | no Safari |
+| JetStream 2.2, Firefox 162.0.2 | 150 | 154 | 168 |
+| JetStream 2.2, Safari | 192 | 190 | no Safari |
+
+- GravityMark, and MotionMark and Speedometer in Safari, are the second of two runs: the first one compiles shaders. The others ran once.
+  MotionMark gives its own error: 6.7 % in Firefox with the native driver, 15 % in Linux, 2-6 % in the rest.
+- The native driver ran on a clean installation of v0.2.0, Vulkan on the older one that was on the board before it.
+- GravityMark uses Metal in macOS and Vulkan in Linux, where it ran without a desktop. Firefox ran in GNOME on Wayland.
+- Firefox draws through OpenGL in macOS, and Apple's part of it makes a new Metal buffer for almost every draw. Through Vulkan that was very
+  slow. The native driver is ahead of Linux in Leaves (989 against 823) and still far behind in Canvas Lines (5 085 against 18 437) and
+  Images (101 against 221).
+- In Safari the native driver is twice as fast in Canvas Arcs (6 197 against 2 948). Design is slightly slower: 288 against 304.
+- Speedometer and JetStream measure mostly the CPU.
 
 ## Disk
 
@@ -56,8 +64,8 @@ average of three runs.
 - macOS works in 16 KiB pages: to write 4 KiB it reads the whole page first and then writes all of it. Hence the gap on 4 KiB writes, which is
   not there on 16 KiB ones.
 - After tens of gigabytes of writes the drive itself slows down.
-- The board got a small fan next to the drive during that day. The disk and the other macOS tests ran with it; Firefox on both systems and the
-  Linux tests of CPU, memory, network and GravityMark ran before it.
+- The board got a small fan next to the drive during that day. The disk and the other macOS tests ran with it; the Linux tests of CPU, memory and
+  network ran before it.
 
 ## Network
 

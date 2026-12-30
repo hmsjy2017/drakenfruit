@@ -4,7 +4,7 @@
 # Not through a pipe: sudo-rs of Ubuntu 26.04 then stops the process that waits for an answer.
 # It downloads macOS from Apple, builds the kernel on the board and writes everything to the NVMe drive you choose.
 #
-# Unattended: VERSION=1 DISK=/dev/nvme0n1 MODE=clean|update YES=1. Other settings: ASSETS=dir (release files from a directory),
+# Unattended: VERSION=1 DISK=/dev/nvme0n1 MODE=clean|update GPU=native|vulkan YES=1. Other settings: ASSETS=dir (release files from a directory),
 # UPSTREAM=1 (sources from their own sites), KEEP=1 (keep build results of the previous run).
 set -euo pipefail
 
@@ -14,7 +14,7 @@ LINUX=0FC63DAF-8483-4772-8E79-3D69D8477DE4
 MNT=/run/drakenfruit
 WORK_GIB=40                                      # the build partition; it stays on the disk for updates
 MIN_GIB=100
-UNFINISHED=
+UNFINISHED= GPU_BEFORE=
 
 bold() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 die() { printf '\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
@@ -99,6 +99,15 @@ check_apfs() {
   echo "APFS: OK"
 }
 
+choose_gpu() {   # an update offers the driver that is installed first
+  [ -n "${GPU:-}" ] || { bold "Graphics driver"
+    echo "  1) Native Metal: faster and more complete"
+    echo "  2) Metal through Vulkan: the driver of releases before v0.2.0, if something draws wrong with the native one"
+    local default=1; [ "$MODE" != update ] || [ "$GPU_BEFORE" = native ] || default=2   # releases before v0.2.0 left no record
+    case $(ask "Number [$default]:" $default) in 1) GPU=native ;; 2) GPU=vulkan ;; *) die "no such choice" ;; esac; }
+  case $GPU in native|vulkan) export GPU ;; *) die "GPU is native or vulkan" ;; esac
+}
+
 choose() {
   bold "macOS version"
   mapfile -t versions < <(grep -v '^#' "$ROOT/versions.txt")
@@ -123,10 +132,10 @@ choose() {
 
   local labels; labels=$(lsblk -nro PARTLABEL "$DISK" | sed 's/\\x20/ /g' | paste -sd,)
   if [[ $labels == *"EFI,iSC,Macintosh HD,SystemOS,App,Data,Drakenfruit" ]]; then
-    mkdir -p "$MNT/disk"; mount "$(part 7)" "$MNT/disk" 2>/dev/null && { [ -f "$MNT/disk/release" ] || UNFINISHED=1; umount "$MNT/disk"; } || UNFINISHED=1
+    mkdir -p "$MNT/disk"; mount "$(part 7)" "$MNT/disk" 2>/dev/null && { [ -f "$MNT/disk/release" ] || UNFINISHED=1; GPU_BEFORE=$(cat "$MNT/disk/gpu" 2>/dev/null || true); umount "$MNT/disk"; } || UNFINISHED=1
     if [ -n "$UNFINISHED" ] && [ "${MODE:-}" != clean ]; then
       bold "The previous installation on this drive was not finished"; confirm "Continue it?" || die "MODE=clean starts from the beginning"
-      MODE=clean; return
+      MODE=clean; choose_gpu; return
     fi
     UNFINISHED=
     if [ -z "${MODE:-}" ]; then
@@ -136,6 +145,7 @@ choose() {
       case $(ask "Number [1]:" 1) in 1) MODE=update ;; 2) MODE=clean ;; *) die "no such choice" ;; esac
     fi
   else [ "${MODE:-clean}" = clean ] || die "there is nothing to update on $DISK"; MODE=clean; fi
+  choose_gpu
 
   if [ "$MODE" = clean ] && [ -z "${YES:-}" ]; then
     printf '\n\033[31mEverything on %s will be erased.\033[0m\n' "$DISK"
@@ -205,7 +215,7 @@ build() {
   bold "Assembling the boot files"
   mkdir -p "$MNT/system"; mount -t apfs -o ro "$(part 3)" "$MNT/system"
   SYSTEM=$MNT/system "$ROOT/tools/build.sh" payload >> "$log" 2>&1 || { tail -30 "$log"; die "see $log"; }
-  cp "$WORK/chip-id" "$MNT/disk/chip-id"
+  cp "$WORK/chip-id" "$MNT/disk/chip-id"; echo "$GPU" > "$MNT/disk/gpu"
 }
 
 write_boot() {

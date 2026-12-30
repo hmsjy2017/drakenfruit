@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:20:35 +0000
+Subject: [PATCH 23/35] XR10 companion surfaces start with what the CPU has
+ written
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index ecac418..6bf4fab 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -47981,6 +47981,18 @@ static inline BOOL nm_v2_validate_iosurface_plane_rows(size_t pBpr,
+                         addr = (uint64_t)(uintptr_t)cb;
+                     }
+                     if (addr != 0ULL && (addr & 4095ULL) == 0ULL && ca >= compBytes64) {
++                        // What the CPU has written so far moves along; the drawables of a layer have a seed of 0.
++                        if (IOSurfaceGetSeed(iosurface) != 0u &&
++                            IOSurfaceLock(iosurface, kIOSurfaceLockReadOnly, nullptr) == kIOReturnSuccess) {
++                            if (IOSurfaceLock(compSurf, 0, nullptr) == kIOReturnSuccess) {
++                                nm_v2_xr10_upload_plane((uint8_t *)addr, compBpr, desc.width, desc.height,
++                                                        (const uint8_t *)IOSurfaceGetBaseAddress(iosurface),
++                                                        IOSurfaceGetBytesPerRow(iosurface), desc.width, desc.height,
++                                                        (uint16_t)desc.pixelFormat, 0u);
++                                IOSurfaceUnlock(compSurf, 0, nullptr);
++                            }
++                            IOSurfaceUnlock(iosurface, kIOSurfaceLockReadOnly, nullptr);
++                        }
+                         const uint64_t pinBytes = ((uint64_t)ca + pageMask) & ~pageMask;
+                         int32_t crc = NM_V2_OK;
+                         compRoot = [st _acquireIoSurfaceRootForDevice:(id<MTLDevice>)self

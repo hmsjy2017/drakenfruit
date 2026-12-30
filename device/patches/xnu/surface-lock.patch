@@ -1,0 +1,28 @@
+Let the GPU driver wait in IOSurfaceLock.
+
+Metal promises that a lock after waitUntilScheduled sees what the GPU writes to the surface. IOSurface.kext is a closed binary, so the hook
+is called before trap 2 of its user client, the lock.
+
+--- a/iokit/Kernel/IOUserClient.cpp
++++ b/iokit/Kernel/IOUserClient.cpp
+@@ -6522,6 +6522,9 @@
+ 	return kIOReturnSuccess;
+ }
+ 
++extern "C" void (*iokit_surface_lock_hook)(IOUserClient *client, uint32_t surface);
++void (*iokit_surface_lock_hook)(IOUserClient *client, uint32_t surface) = NULL;
++
+ kern_return_t
+ iokit_user_client_trap(struct iokit_user_client_trap_args *args)
+ {
+@@ -6566,6 +6569,10 @@
+ 				func = trap->func;
+ 
+ 				if (func) {
++					if (args->index == 2 && iokit_surface_lock_hook &&
++					    !strcmp(userClient->getMetaClass()->getClassName(), "IOSurfaceRootUserClient")) {
++						iokit_surface_lock_hook(userClient, (uint32_t) (uintptr_t) args->p1);
++					}
+ 					result = (target->*func)(args->p1, args->p2, args->p3, args->p4, args->p5, args->p6);
+ 				}
+ 			}

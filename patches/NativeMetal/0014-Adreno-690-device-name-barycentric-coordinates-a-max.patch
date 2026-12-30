@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 19:25:51 +0000
+Subject: [PATCH 14/35] Adreno 690: device name, barycentric coordinates, a
+ maximum buffer length that memory can hold
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../include/air_to_nir/air_module.hpp         |  1 +
+ cpp/air-to-nir/src/air_metadata.cpp           |  4 +-
+ cpp/air-to-nir/src/air_to_nir.cpp             | 44 +++++++++++++------
+ .../NativeAdrenoMetalV2.mm                    |  8 ++--
+ 4 files changed, 38 insertions(+), 19 deletions(-)
+
+diff --git a/cpp/air-to-nir/include/air_to_nir/air_module.hpp b/cpp/air-to-nir/include/air_to_nir/air_module.hpp
+index 44d7f54..8a5ade8 100644
+--- a/cpp/air-to-nir/include/air_to_nir/air_module.hpp
++++ b/cpp/air-to-nir/include/air_to_nir/air_module.hpp
+@@ -242,6 +242,7 @@ enum class AirArgKind : uint8_t {
+     ArgumentBuffer,
+     VisibleFunctionTable,
+     Imageblock,
++    BarycentricCoord,
+ };
+ 
+ enum class AirInterpMode : uint8_t {
+diff --git a/cpp/air-to-nir/src/air_metadata.cpp b/cpp/air-to-nir/src/air_metadata.cpp
+index d9128ad..d2a8ad7 100644
+--- a/cpp/air-to-nir/src/air_metadata.cpp
++++ b/cpp/air-to-nir/src/air_metadata.cpp
+@@ -231,6 +231,8 @@ AirArgMeta parse_arg_node(const AirModule &mod, const AirMetadata &node, bool me
+             arg.kind = AirArgKind::SampleMask;
+         } else if (key == "air.point_coord") {
+             arg.kind = AirArgKind::PointCoord;
++        } else if (key == "air.barycentric_coord") {
++            arg.kind = AirArgKind::BarycentricCoord;
+         } else if (key == "air.thread_position_in_grid") {
+             arg.kind = AirArgKind::ThreadPosInGrid;
+         } else if (key == "air.thread_position_in_threadgroup") {
+@@ -367,7 +369,7 @@ AirArgMeta parse_arg_node(const AirModule &mod, const AirMetadata &node, bool me
+     }
+     if (saw_air_sample) {
+         if (arg.kind == AirArgKind::FragmentInput || arg.kind == AirArgKind::Position ||
+-            arg.kind == AirArgKind::RenderTargetInput) {
++            arg.kind == AirArgKind::RenderTargetInput || arg.kind == AirArgKind::BarycentricCoord) {
+             arg.sample_interp = true;
+         } else {
+             arg.access |= 1u;
+diff --git a/cpp/air-to-nir/src/air_to_nir.cpp b/cpp/air-to-nir/src/air_to_nir.cpp
+index 3945271..3ca86ab 100644
+--- a/cpp/air-to-nir/src/air_to_nir.cpp
++++ b/cpp/air-to-nir/src/air_to_nir.cpp
+@@ -3282,6 +3282,23 @@ private:
+         meta_.bindings.push_back(b);
+     }
+ 
++    nir_def *load_barycentric(const AirArgMeta &arg) {
++        const unsigned imode = arg.interp == AirInterpMode::NoPerspective ? INTERP_MODE_NOPERSPECTIVE : INTERP_MODE_SMOOTH;
++        if (arg.sample_interp) {
++            struct _nir_load_barycentric_sample_indices bi{};
++            bi.interp_mode = imode;
++            return _nir_build_load_barycentric_sample(&b_, 32, bi);
++        }
++        if (arg.centroid_interp) {
++            struct _nir_load_barycentric_centroid_indices bi{};
++            bi.interp_mode = imode;
++            return _nir_build_load_barycentric_centroid(&b_, 32, bi);
++        }
++        struct _nir_load_barycentric_pixel_indices bi{};
++        bi.interp_mode = imode;
++        return _nir_build_load_barycentric_pixel(&b_, 32, bi);
++    }
++
+     bool bind_single_entry_arg(const AirArgMeta &arg,
+                                uint32_t tid,
+                                std::unordered_set<uint32_t> &explicit_frag_vars,
+@@ -3756,6 +3773,18 @@ private:
+                 av.ssa = cast_sysval_to_type(pc, tid);
+                 break;
+             }
++            case AirArgKind::BarycentricCoord: {
++                nir_def *ij = load_barycentric(arg);
++                nir_def *first = nir_fsub(&b_, nir_imm_float(&b_, 1.0f),
++                                          nir_fadd(&b_, nir_channel(&b_, ij, 0), nir_channel(&b_, ij, 1)));
++                nir_def *c = nir_vec3(&b_, first, nir_channel(&b_, ij, 0), nir_channel(&b_, ij, 1));
++                uint32_t nc = 3, bs = 32;
++                bool fp = true;
++                get_vec_info(tid, nc, bs, fp);
++                c = nir_trim_vector(&b_, c, std::min(nc, 3u));
++                av.ssa = bs == 16u ? nir_f2f16(&b_, c) : c;
++                break;
++            }
+             case AirArgKind::LayerId: {
+                 uint32_t lbase = 0;
+                 if (!alloc_frag_input_base(lbase)) return false;
+@@ -4050,20 +4079,7 @@ private:
+                         av.ssa = raw;
+                     }
+                 } else {
+-                    nir_def *bary = nullptr;
+-                    if (arg.sample_interp) {
+-                        struct _nir_load_barycentric_sample_indices bi{};
+-                        bi.interp_mode = imode;
+-                        bary = _nir_build_load_barycentric_sample(&b_, 32, bi);
+-                    } else if (arg.centroid_interp) {
+-                        struct _nir_load_barycentric_centroid_indices bi{};
+-                        bi.interp_mode = imode;
+-                        bary = _nir_build_load_barycentric_centroid(&b_, 32, bi);
+-                    } else {
+-                        struct _nir_load_barycentric_pixel_indices bi{};
+-                        bi.interp_mode = imode;
+-                        bary = _nir_build_load_barycentric_pixel(&b_, 32, bi);
+-                    }
++                    nir_def *bary = load_barycentric(arg);
+                     struct _nir_load_interpolated_input_indices idx{};
+                     idx.base = static_cast<int>(loc);
+                     idx.component = 0;
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index c99afab..f440f22 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -44419,7 +44419,7 @@ static inline Class nm_v2_device_superclass(void) {
+     NMV2DeviceState *st = nm_v2_state(self);
+     return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID)
+         ? @"Qualcomm Adreno 750 (NativeMetal V2)"
+-        : @"Qualcomm Adreno 740 (NativeMetal V2)";
++        : NM_A6XX ? @"Qualcomm Adreno 690 (NativeMetal V2)" : @"Qualcomm Adreno 740 (NativeMetal V2)";
+ }
+ - (uint64_t)registryID {
+     NMV2DeviceState *st = nm_v2_state(self);
+@@ -44467,7 +44467,7 @@ static inline Class nm_v2_device_superclass(void) {
+     NMV2DeviceState *st = nm_v2_state(self);
+     return (st && st->_devInfo.chip_id == NM_ADRENO750_CHIP_ID)
+         ? @"Qualcomm Adreno 750"
+-        : @"Qualcomm Adreno 740";
++        : NM_A6XX ? @"Qualcomm Adreno 690" : @"Qualcomm Adreno 740";
+ }
+ - (NSString *)vendorName { return @"Qualcomm (NVIDIA-compat)"; }
+ - (id)newGLDrawable {
+@@ -44947,8 +44947,8 @@ static inline Class nm_v2_device_superclass(void) {
+ }
+ - (NSUInteger)maxBufferLength {
+     NMV2DeviceState *st = nm_v2_state(self);
+-    return (st && st->_devInfo.max_bo_bytes)
+-        ? (NSUInteger)st->_devInfo.max_bo_bytes
++    return (st && st->_devInfo.max_bo_bytes) // of the address space, the kernel says; memory runs out first
++        ? (NSUInteger)MIN(st->_devInfo.max_bo_bytes, [self recommendedMaxWorkingSetSize])
+         : (512u * 1024u * 1024u);
+ }
+ - (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(1024, 1024, 64); }

@@ -27,7 +27,9 @@
 ## What the installer does
 
 1. Checks the board, memory, network, Secure Boot, boot order and APFS support. Nothing is changed before you confirm.
-2. Asks for the macOS version, the drive if there are several, and whether to update or to install from scratch.
+2. Asks for the macOS version, the drive if there are several, whether to update or to install from scratch, and for the
+   [graphics driver](hardware.md#metal): the native one or Metal through Vulkan. An update keeps the driver that is
+   installed unless you choose another, so systems from before v0.2.0 stay on Vulkan until you pick the native one.
 3. Downloads the system volumes from Apple straight to their partitions and compiles the kernel at the same time.
 4. Creates an empty Data volume and a boot entry. The first start opens Apple's setup assistant.
 
@@ -56,6 +58,8 @@ Both were done at once, so which of them helped is not known.
 The board stays the same device in the account when the wireless module is added. Its identifiers come from the number of the processor, and
 two clean installations got the same ones. A system installed with v0.1.9 or earlier has a random identifier and keeps it: after a clean
 installation the board appears in the account once more, and the old entry can be removed.
+
+Erasing the drive without signing out first is fine: Setup Assistant did not ask for the previous account, there is no Activation Lock.
 
 iCloud Drive and Notes sync both ways. iCloud Keychain does not work. iMessage and FaceTime were not tested.
 

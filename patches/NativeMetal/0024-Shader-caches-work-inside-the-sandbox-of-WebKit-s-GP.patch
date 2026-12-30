@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:36:45 +0000
+Subject: [PATCH 24/35] Shader caches work inside the sandbox of WebKit's GPU
+ process
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/air-to-nir/src/air_cache.cpp              |  5 ++-
+ .../NativeAdrenoMetalV2.mm                    | 37 ++++++++++---------
+ 2 files changed, 23 insertions(+), 19 deletions(-)
+
+diff --git a/cpp/air-to-nir/src/air_cache.cpp b/cpp/air-to-nir/src/air_cache.cpp
+index 9a8beec..d65a808 100644
+--- a/cpp/air-to-nir/src/air_cache.cpp
++++ b/cpp/air-to-nir/src/air_cache.cpp
+@@ -988,9 +988,10 @@ NmAirCacheStatus nm_air_cache_store_ex(const char *cache_dir,
+     }
+ 
+     const bool wrote = write_all(fd, file_buf.data(), file_buf.size());
+-    const bool synced = wrote && fsync_fd(fd);
++    // Sandboxes such as the one of WebKit's GPU process deny the sync; a torn entry fails its hash anyway.
++    if (wrote) (void)fsync_fd(fd);
+     const bool closed = (::close(fd) == 0);
+-    if (!synced || !closed) {
++    if (!wrote || !closed) {
+         (void)::unlink(tmp_path.c_str());
+         return NM_AIR_CACHE_ERR_IO;
+     }
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 6bf4fab..d496e2c 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -50238,6 +50238,18 @@ static NSString *nm_v2_msl_cache_path(NSString *cacheKeyArgs, NSData *sourceUtf8
+                 // Publish to disk cache strictly AFTER _newLibraryFromMetallibNSData: validates.
+                 if (memcmp(metallib.bytes, "MTLB", 4) == 0 && cachePath.length > 0) {
+                     const char *finalFs = cachePath.fileSystemRepresentation;
++                    auto writeAll = [](int wfd, const uint8_t *p, size_t n) -> bool {
++                        size_t off = 0;
++                        while (off < n) {
++                            ssize_t r = write(wfd, p + off, n - off);
++                            if (r < 0) {
++                                if (errno == EINTR) continue;
++                                return false;
++                            }
++                            off += (size_t)r;
++                        }
++                        return true;
++                    };
+                     if (metalNaming) {
+                         NSString *tmpPath = [cachePath stringByAppendingString:@".tmp"];
+                         const char *tmpFs = tmpPath.fileSystemRepresentation;
+@@ -50253,18 +50265,6 @@ static NSString *nm_v2_msl_cache_path(NSString *cacheKeyArgs, NSData *sourceUtf8
+                             uint8_t hdr[4 + CC_SHA256_DIGEST_LENGTH];
+                             memcpy(hdr, "NMML", 4);
+                             memcpy(hdr + 4, cacheDigest, CC_SHA256_DIGEST_LENGTH);
+-                            auto writeAll = [](int wfd, const uint8_t *p, size_t n) -> bool {
+-                                size_t off = 0;
+-                                while (off < n) {
+-                                    ssize_t r = write(wfd, p + off, n - off);
+-                                    if (r < 0) {
+-                                        if (errno == EINTR) continue;
+-                                        return false;
+-                                    }
+-                                    off += (size_t)r;
+-                                }
+-                                return true;
+-                            };
+                             const bool ok = writeAll(fd, hdr, sizeof(hdr)) &&
+                                             writeAll(fd, (const uint8_t *)metallib.bytes, metallib.length);
+                             const bool closed = (close(fd) == 0);
+@@ -50279,11 +50279,14 @@ static NSString *nm_v2_msl_cache_path(NSString *cacheKeyArgs, NSData *sourceUtf8
+                     } else {
+                         NSString *tmpFile = [NSString stringWithFormat:@"%@.tmp.%d.%u",
+                                              cachePath, (int)getpid(), arc4random()];
+-                        if ([metallib writeToFile:tmpFile atomically:NO]) {
+-                            if (rename(tmpFile.fileSystemRepresentation, finalFs) != 0) {
+-                                unlink(tmpFile.fileSystemRepresentation);
+-                            }
+-                        } else if (nm_v2_log_cache_enabled()) {
++                        // Not writeToFile: it fails in the sandbox of WebKit's GPU process with the file already written.
++                        const char *tmpFs = tmpFile.fileSystemRepresentation;
++                        const int fd = open(tmpFs, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, 0644);
++                        const bool ok = fd >= 0 && writeAll(fd, (const uint8_t *)metallib.bytes, metallib.length);
++                        if (fd >= 0) close(fd);
++                        if (fd >= 0 && (!ok || rename(tmpFs, finalFs) != 0)) {
++                            unlink(tmpFs);
++                        } else if (fd < 0 && nm_v2_log_cache_enabled()) {
+                             fprintf(stderr, "[NM-V2 pid=%d] msl_cache write failed path=%s\n",
+                                     (int)getpid(), finalFs ?: "");
+                         }

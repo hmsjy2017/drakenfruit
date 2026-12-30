@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 06:10:26 +0000
+Subject: [PATCH 33/35] Views of the first slice of a tiled mipmapped array
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ rust/native-metal-v2-ffi/src/lib.rs | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/rust/native-metal-v2-ffi/src/lib.rs b/rust/native-metal-v2-ffi/src/lib.rs
+index 81a5a09..407fadd 100644
+--- a/rust/native-metal-v2-ffi/src/lib.rs
++++ b/rust/native-metal-v2-ffi/src/lib.rs
+@@ -3496,10 +3496,13 @@ fn resource_create_view_impl(
+                     && view_size_bytes >= ls
+                     && (view_size_bytes % ls) == 0;
+                 // 1x TILE6_3 mip/sub-slice views may start on any 4 KiB mip offset when smaller
+-                // than mip 0, or at/past one full mip-0 layer for mipmapped array slices.
++                // than mip 0, or at zero or past one full mip-0 layer for mipmapped array slices.
+                 // MSAA parents and padded/mismatched parent strides stay strictly on exact slices.
+                 let mip_subview_ok = parent_samples == 1
+-                    && (!is_full_mip0 || (ls > 0 && byte_offset >= ls && view_size_bytes >= ls))
++                    && (!is_full_mip0
++                        || (ls > 0
++                            && (byte_offset == 0 || byte_offset >= ls)
++                            && view_size_bytes >= ls))
+                     && pt.pitchalign_rel == vt.pitchalign_rel
+                     && pt.height_align == vt.height_align
+                     && stride_bytes >= vt.pixel_pitch

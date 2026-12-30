@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 22:37:37 +0000
+Subject: [PATCH 21/35] a690: LRZ in passes with indirect commands; tiled
+ layouts for mips and storage render targets
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/pm4-a740/src/emitter.cpp                   | 18 +++++++++++++++++-
+ cpp/pm4-a740/src/ib_writer.cpp                 |  2 +-
+ .../NMV2IndirectCommandBuffer.inc              |  2 +-
+ .../NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm |  2 +-
+ 4 files changed, 20 insertions(+), 4 deletions(-)
+
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 4495825..1e22e48 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -3811,6 +3811,11 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                 const uint32_t prim_type = static_cast<uint32_t>(c.inline_args[1] & 0xFFFFFFFFu);
+                 const uint32_t draw_count = static_cast<uint32_t>(c.inline_args[1] >> 32);
+                 const uint32_t stride = static_cast<uint32_t>(c.inline_args[2] & 0xFFFFFFFFu);
++                if (stride == NM_ICB_STRIDE) {
++                    // The commands may bring other pipelines; one that LRZ does not suit turns it off itself.
++                    pstate.lrz.pipe_force_late_z = pstate.lrz.pipe_fs_kill_fragments = false;
++                    pstate.lrz.pipe_alpha_to_coverage = pstate.lrz.pipe_sample_shading = false;
++                }
+                 if (!record_only) {
+                     const uint32_t oq_dw = (pstate.oq_slot_idx >= 0 && !pstate.oq_hw_open) ? 8u : 0u;
+                     rs = dst_writer.ensure_budget(32u + oq_dw, n_new_bo, n_rel, NM_IB_SEG_CONTAINS_RENDER_PASS);
+@@ -3851,6 +3856,8 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                     rs = emit_icb_range(dst_writer, indirect_va, draw_count * (NM_ICB_STRIDE / 4u), need_wfm,
+                                         prim_type == NM_ICB_PRIM_KEEP_STATE);
+                     if (prim_type == NM_ICB_PRIM_KEEP_STATE) return rs;
++                    pstate.lrz.last_regs_valid = false;
++                    pstate.lrz.dirty = pstate.lrz.active;
+                     pstate.last_pipe_valid = pstate.last_vi_valid = pstate.last_pr_valid = false;
+                     pstate.last_pf_valid = pstate.last_dbias_valid = false;
+                     pstate.last_sds_va = 0ULL;
+@@ -7963,7 +7970,7 @@ static NmEmitStatus emit_command_batch_core(const NmCommandBatchHeader &hdr,
+                         return e && e[0] != '\0' && e[0] != '0';
+                     }();
+                     const bool lrz_pass_env_ok =
+-                        !sDisableLrz && !facts.icb && !sys_fb_raster_order && !sys_has_any_barrier && !need_msaa_gmem_clear_prepass;
++                        !sDisableLrz && !sys_fb_raster_order && !sys_has_any_barrier && !need_msaa_gmem_clear_prepass;
+                     if (limits.lrz_tracker && limits.lrz_tracker->slot_bytes >= 0x2000u) {
+                         if (lrz_pass_env_ok && rp.has_depth_stencil && rp.depth_stencil.va != 0ULL) {
+                             const auto &ds = rp.depth_stencil;
+@@ -12171,6 +12178,15 @@ NmEmitStatus nm_pm4_a740_compile_icb_pipeline(
+     NmEmitStatus st = w.ensure_budget(out_capacity_words - 16u, 0, 0, NM_IB_SEG_CONTAINS_RENDER_PASS);
+     if (st == NM_EMIT_OK) st = emit_render_pipeline_state(w, *pl, mrt_ext, link_ext, ext2);
+     const size_t state_words = w.word_count();
++    const auto written = [](uint32_t r) { return r < 0xFCu; };
++    if ((mrt_ext && (written(mrt_ext->fs_depth_regid) || written(mrt_ext->fs_smask_regid))) ||
++        (link_ext && (written(link_ext->fs_stencilref_regid) ||
++                      (link_ext->flags & (NM_LINK_FLAG_FORCE_LATE_Z | NM_LINK_FLAG_FS_HAS_KILL)) != 0u)) ||
++        (ext2 && (ext2->ext2_flags & NM_EXT2_FLAG_ALPHA_TO_COVERAGE) != 0u)) {
++        // The encoder turned LRZ on without knowing this pipeline. Its bounds stay conservative without the draw.
++        if (st == NM_EMIT_OK) st = w.emit_reg32(GRAS_LRZ_CNTL(A7XX, .enable = false));
++        if (st == NM_EMIT_OK) st = w.emit_reg32(A6XX_RB_LRZ_CNTL(.enable = false));
++    }
+     if (st == NM_EMIT_OK) st = emit_fs_prefetch_state(w, extra->prefetch);
+     for (uint32_t s = 0; s < 2u && st == NM_EMIT_OK; ++s) {
+         const auto &c = extra->stage[s];
+diff --git a/cpp/pm4-a740/src/ib_writer.cpp b/cpp/pm4-a740/src/ib_writer.cpp
+index ec9de7d..c6bacdf 100644
+--- a/cpp/pm4-a740/src/ib_writer.cpp
++++ b/cpp/pm4-a740/src/ib_writer.cpp
+@@ -2633,7 +2633,7 @@ NmEmitStatus IbWriter::ensure_a740_3d_static_init() {
+         A6XX_TPL1_PS_ROTATION_CNTL(.dword = 0u),
+         A6XX_TPL1_PS_SWIZZLE_CNTL(.dword = 0u),
+         A6XX_RB_MODE_CNTL(.dword = 0x00000010u),
+-        GRAS_MODE_CNTL(A7XX, .dword = NM_A6XX ? 0u : 0x2u),
++        GRAS_MODE_CNTL(A7XX, .dword = 0x2u),
+         A6XX_RB_UNKNOWN_8818(.dword = 0u),
+         A6XX_RB_ALPHA_TEST_CNTL(.dword = 0u),
+         RB_LRZ_CNTL2(A7XX, .dword = 0u),
+diff --git a/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc b/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
+index 4ba97a3..628ebb3 100644
+--- a/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
++++ b/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
+@@ -384,7 +384,7 @@ static NMV2TransientBO *nm_v2_icb_indirect_range(NMV2CommandBuffer *cb, NMV2Indi
+     const uint64_t maxBytes = 1ULL << 21;
+     for (uint64_t at = 0; at < bytes; at += maxBytes) {
+         const int32_t rc = nm_v2_batch_draw_primitives_indirect(
+-            _cmdBuf->_batch, prim, res.token_id, res.token_generation, res.token_kind, res.token_flags,
++            _cmdBuf->_batch, at + maxBytes < bytes ? NM_ICB_PRIM_KEEP_STATE : prim, res.token_id, res.token_generation, res.token_kind, res.token_flags,
+             offset + at, (uint32_t)(MIN(bytes - at, maxBytes) / NM_ICB_STRIDE), NM_ICB_STRIDE);
+         if (rc != NM_V2_OK) {
+             [self _recordError:rc message:@"indirect commands failed"];
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index 526bf76..db117e7 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -20536,7 +20536,7 @@ static inline BOOL nm_v2_tiled63_mips_enabled(uint32_t chipId) {
+         if (e != nullptr && e[0] != '\0') return (strcmp(e, "0") == 0) ? 1 : 0;
+         return -1;
+     }();
+-    return (sEnv >= 0) ? (sEnv != 0 ? YES : NO) : ((chipId == NM_ADRENO750_CHIP_ID) ? YES : NO);
++    return (sEnv >= 0) ? (sEnv != 0 ? YES : NO) : ((NM_A6XX || chipId == NM_ADRENO750_CHIP_ID) ? YES : NO);
+ }
+ 
+ // Before A7xx an image that a shader both reads and writes cannot be compressed, and the usage does not say which it will be.

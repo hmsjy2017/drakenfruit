@@ -2008,6 +2008,7 @@
   "__ZN25IOMobileFramebufferLegacy10gMetaClassE": "0xfffffe000cc2cdf0",
   "__ZTV25IOMobileFramebufferLegacy": "0xfffffe00086232b8",
   "_native_legacy_surface_descriptor": "0xfffffe000aee2648",
+  "_native_legacy_surface_client": "0xfffffe000aeffde8",
   "_native_legacy_surface_width": "0xfffffe000aee275c",
   "_native_legacy_surface_height": "0xfffffe000aee2768",
   "_native_legacy_surface_stride": "0xfffffe000aee2780",

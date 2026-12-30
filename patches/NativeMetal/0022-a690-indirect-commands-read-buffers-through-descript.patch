@@ -1,0 +1,431 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: wf1nder <wf1nder@users.noreply.github.com>
+Date: Tue, 29 Dec 2026 23:01:24 +0000
+Subject: [PATCH 22/35] a690: indirect commands read buffers through
+ descriptors; keep formats without storage support linear
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ cpp/air-to-nir/src/air_cache.cpp              |  2 +-
+ cpp/air-to-nir/src/air_indirect_command.inc   | 13 ++++-
+ cpp/air-to-nir/src/air_to_nir.cpp             | 26 ++++++++-
+ cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h |  6 +-
+ cpp/pm4-a740/src/emitter.cpp                  | 20 +++++--
+ .../NMV2IndirectCommandBuffer.inc             | 56 +++++++++++++------
+ .../NativeAdrenoMetalV2.mm                    |  7 +++
+ schema/include/native_metal/icb_layout.h      | 12 +++-
+ 8 files changed, 110 insertions(+), 32 deletions(-)
+
+diff --git a/cpp/air-to-nir/src/air_cache.cpp b/cpp/air-to-nir/src/air_cache.cpp
+index 171228a..9a8beec 100644
+--- a/cpp/air-to-nir/src/air_cache.cpp
++++ b/cpp/air-to-nir/src/air_cache.cpp
+@@ -595,7 +595,7 @@ NmAirStatus nm_air_cache_compute_key(uint32_t chip_id,
+     put_u32(buf, req->flags & kSemanticCompileFlagsMask);
+     for (int i = 0; i < 3; ++i) put_u32(buf, req->local_size_override[i]);
+     put_u32(buf, req->global_addr_buffer_mask);
+-    if (req->global_addr_buffer_mask != 0u) put_u8(buf, 1u); // v504: RO GlobalAddr ACCESS_CAN_REORDER
++    if (req->global_addr_buffer_mask != 0u) put_u8(buf, 2u); // v504: RO GlobalAddr ACCESS_CAN_REORDER; 2: ICB buffer descriptors
+     if (req->ubo_spec_count > NM_AIR_MAX_UBO_DIV_SPECS) {
+         return NM_AIR_ERR_INVALID_ARGUMENT;
+     }
+diff --git a/cpp/air-to-nir/src/air_indirect_command.inc b/cpp/air-to-nir/src/air_indirect_command.inc
+index fa9678f..3fe0e77 100644
+--- a/cpp/air-to-nir/src/air_indirect_command.inc
++++ b/cpp/air-to-nir/src/air_indirect_command.inc
+@@ -50,6 +50,14 @@
+             nir_push_if(&b_, nir_ult(&b_, index, count));
+             icb_store(rec, nir_iadd(&b_, table, nir_ishl_imm(&b_, index, 1)), {lo(va), hi(va)});
+         };
++        auto set_descriptor = [&](nir_def *index, nir_def *va, bool fragment) {
++            nir_def *h = icb_load(nir_iadd_imm(&b_, hdr_va, 32), 4);
++            nir_def *desc = nir_iadd(&b_, nir_pack_64_2x32_split(&b_, nir_channel(&b_, h, 2), nir_channel(&b_, h, 3)),
++                                     nir_u2u64(&b_, nir_imul(&b_, as_u32(args[1].ssa), nir_channel(&b_, h, 1))));
++            icb_store(desc, nir_iadd_imm(&b_, nir_ishl_imm(&b_, index, 5), 16u * NM_ICB_BUFFER_SLOT(0u, fragment) + 2u),
++                      {nir_ior_imm(&b_, nir_ishl_imm(&b_, nir_iand_imm(&b_, lo(va), 62), 15), NM_ICB_D2),
++                       imm(0u), nir_iand_imm(&b_, lo(va), ~63u), hi(va)});
++        };
+ 
+         if (name == "air.reset_render_command" || name == "air.reset_compute_command") {
+             icb_store(rec, 0u, {skip_all()});
+@@ -70,12 +78,15 @@
+                       {lo(va), hi(va)});
+             nir_pop_if(&b_, nullptr);
+             set_table(nir_channel(&b_, h1, 1), nir_channel(&b_, h1, 3), index, va);
++            set_descriptor(index, va, false);
+             nir_pop_if(&b_, nullptr);
+             return true;
+         }
+         if (starts_with(name, "air.set_fragment_buffer_render_command") && args.size() >= 4u && args[2].is_ptr) {
+             nir_def *va = command_ptr_va(args[2].ptr);
+-            set_table(nir_channel(&b_, h1, 2), icb_load(nir_iadd_imm(&b_, hdr_va, 32), 1), as_u32(args.back().ssa), va);
++            set_table(nir_channel(&b_, h1, 2), nir_channel(&b_, icb_load(nir_iadd_imm(&b_, hdr_va, 32), 4), 0),
++                      as_u32(args.back().ssa), va);
++            set_descriptor(as_u32(args.back().ssa), va, true);
+             nir_pop_if(&b_, nullptr);
+             return true;
+         }
+diff --git a/cpp/air-to-nir/src/air_to_nir.cpp b/cpp/air-to-nir/src/air_to_nir.cpp
+index 1b56eec..725eeb9 100644
+--- a/cpp/air-to-nir/src/air_to_nir.cpp
++++ b/cpp/air-to-nir/src/air_to_nir.cpp
+@@ -71,6 +71,7 @@ struct PointerRef {
+     PtrKind kind = PtrKind::Invalid;
+     uint32_t metal_index = 0;
+     uint32_t desc_slot = 0;
++    uint32_t desc_set = UINT32_MAX; // of desc_slot, if not the stage's own
+     uint32_t array_length = 1;
+     uint32_t buffer_size = 0;
+     uint32_t pointee_tid = 0;
+@@ -778,6 +779,7 @@ private:
+     std::unordered_set<const AirModule *> initialized_mods_;
+     std::unordered_set<uint64_t> recorded_bindings_;
+     bool module_has_device_writes_ = true;
++    std::unordered_map<const nir_def *, uint32_t> icb_va_slots_;
+     uint32_t cfg_ro_direct_dev_mask_ = 0u; // Direct Metal [[buffer(k)]] as=1 params proven CFG-unreachable from any device write
+     bool has_pre_an_ = false;
+     struct PromotedArgbufDynInfo {
+@@ -1027,6 +1029,11 @@ private:
+         r.kind = PtrKind::GlobalAddr;
+         r.is_constant_space = p.address_space == 2u;
+         r.global_va = nir_pack_64_2x32(&b_, pair);
++        // Reads that may go through the texture cache use the command's descriptor of the buffer.
++        if (entry_.stage != AirStage::Compute && !(p.access & NM_AIR_ACCESS_WRITE) &&
++            (p.address_space == 2u || !module_has_device_writes_)) {
++            icb_va_slots_[r.global_va] = NM_ICB_BUFFER_SLOT(p.metal_index, entry_.stage == AirStage::Fragment);
++        }
+         return r;
+     }
+ 
+@@ -2989,6 +2996,10 @@ private:
+         return _nir_build_bindless_resource_ir3(&b_, 32, nir_imm_int(&b_, static_cast<int>(desc_slot)), idx);
+     }
+ 
++    nir_def *buffer_handle(const PointerRef &p) {
++        return make_bindless_handle(p.desc_set == UINT32_MAX ? stage_desc_set() : p.desc_set, p.desc_slot);
++    }
++
+     nir_def *make_bindless_handle_dynamic(uint32_t desc_set, nir_def *desc_slot) {
+         struct _nir_bindless_resource_ir3_indices idx{};
+         idx.desc_set = desc_set;
+@@ -5162,6 +5173,17 @@ private:
+         if (!bf16_lowering_enabled() && type_uses_bfloat(res_tid)) {
+             return fail(NM_AIR_ERR_UNSUPPORTED_OPCODE, "unsupported LLVM bfloat type (BF16 lowering not implemented)");
+         }
++        if (ptr.kind == PtrKind::GlobalAddr) {
++            if (auto it = icb_va_slots_.find(ptr.global_va); it != icb_va_slots_.end()) {
++                PointerRef buf = ptr;
++                buf.kind = PtrKind::DeviceBuffer;
++                buf.desc_set = NM_ICB_DESC_SET;
++                buf.desc_slot = it->second;
++                buf.is_promoted_tp_argbuf = true;
++                if (buf.byte_offset) buf.byte_offset = as_u32(buf.byte_offset);
++                return lower_load(buf, res_tid, align, out, load_val_id);
++            }
++        }
+         out.type_id = res_tid;
+         if (ptr.kind == PtrKind::PredicatedOff ||
+             (ptr.kind == PtrKind::Invalid && ptr.is_null_or_dead_const)) {
+@@ -5521,7 +5543,7 @@ private:
+             } else if (ptr.kind == PtrKind::DeviceBuffer) {
+                 nir_def *off = ptr.byte_offset ? ptr.byte_offset : nir_imm_int(&b_, 0);
+                 nir_def *buf = opts_.bindless
+-                                   ? make_bindless_handle(stage_desc_set(), ptr.desc_slot)
++                                   ? buffer_handle(ptr)
+                                    : nir_imm_int(&b_, static_cast<int>(ptr.metal_index));
+                 struct _nir_load_ssbo_indices idx{};
+                 const bool is_cfg_ro_direct =
+@@ -5742,7 +5764,7 @@ private:
+                 }
+             }
+             nir_def *buf = opts_.bindless
+-                               ? make_bindless_handle(stage_desc_set(), ptr.desc_slot)
++                               ? buffer_handle(ptr)
+                                : nir_imm_int(&b_, static_cast<int>(ptr.metal_index));
+             if (ptr.is_promoted_tp_u8_buf && opts_.bindless && load_bs == 8u && nc == 1u) {
+                 // Pure-i8 promoted Tier-2 ArgBuf buffer packed as 1D FMT6_8_UINT A6XX_TEX_BUFFER:
+diff --git a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+index 82ed043..b0adbcd 100644
+--- a/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
++++ b/cpp/pm4-a740/include/pm4_a740/pm4_a740_cabi.h
+@@ -266,8 +266,10 @@ NmEmitStatus nm_pm4_a740_compile_icb_pipeline(
+     const NmRenderPipelineExt2Payload *ext2,
+     NmIcbPipelineExtra *extra,
+     uint32_t *out_words, uint32_t out_capacity_words, uint32_t *out_word_count);
+-/* Lays out a render record for the given table sizes and, with `words`, writes an empty one for `va`. */
+-NmEmitStatus nm_pm4_a740_icb_render_record(NmIcbHeader *h, uint64_t va, uint32_t *words);
++/* Lays out a render record for the given table sizes and, with `words`, writes an empty one for `va` with its
++ * descriptors at desc_va. */
++NmEmitStatus nm_pm4_a740_icb_render_record(NmIcbHeader *h, uint64_t va, uint64_t desc_va, uint32_t *words,
++                                           uint32_t *desc);
+ /* The same for compute: all state of a pipeline in NM_ICB_C_PSO_WORDS dwords, and an empty compute record. */
+ typedef struct NmIcbComputePipeline {
+     uint64_t shader_va, pvtmem_va, imm_va, ubo_va, bindless_va;
+diff --git a/cpp/pm4-a740/src/emitter.cpp b/cpp/pm4-a740/src/emitter.cpp
+index 1e22e48..14c5cd2 100644
+--- a/cpp/pm4-a740/src/emitter.cpp
++++ b/cpp/pm4-a740/src/emitter.cpp
+@@ -12232,14 +12232,15 @@ NmEmitStatus nm_pm4_a740_compile_icb_pipeline(
+     return NM_EMIT_OK;
+ }
+ 
+-NmEmitStatus nm_pm4_a740_icb_render_record(NmIcbHeader *h, uint64_t va, uint32_t *words) {
++NmEmitStatus nm_pm4_a740_icb_render_record(NmIcbHeader *h, uint64_t va, uint64_t desc_va, uint32_t *words,
++                                           uint32_t *desc) {
+     if (!h || h->vs_count > 31u || h->fs_count > 31u) return NM_EMIT_ERR_INVALID_ARGUMENT;
+     const uint32_t tables = h->vs_count + h->fs_count;
+     h->vfd_off = NM_ICB_R_VFD;
+     h->draw_off = NM_ICB_R_VFD + 4u * h->vs_count;
+     const uint32_t skip = h->draw_off + 8u;
+-    const uint32_t desc = (skip + 1u + 15u) & ~15u;
+-    h->vs_table_off = desc + (tables ? 32u : 0u);
++    h->desc_stride = tables ? 64u * NM_ICB_BUFFER_SLOT(std::max(h->vs_count, h->fs_count), 0) : 0u;
++    h->vs_table_off = (skip + 1u + 3u) & ~3u;
+     h->fs_table_off = h->vs_table_off + ((2u * h->vs_count + 3u) & ~3u); // descriptors take 16 byte steps
+     // A power of two, so that the CP can turn a range the GPU wrote into bytes.
+     const uint32_t total = std::bit_ceil(h->fs_table_off + 2u * h->fs_count);
+@@ -12269,7 +12270,7 @@ NmEmitStatus nm_pm4_a740_icb_render_record(NmIcbHeader *h, uint64_t va, uint32_t
+     group(1u, 8u, params);
+     if (tables) {
+         const auto bl = __SP_GFX_BINDLESS_BASE_DESCRIPTOR<A7XX>(
+-            NM_ICB_DESC_SET, {.desc_size = BINDLESS_DESCRIPTOR_64B, .qword = va + 4ull * desc});
++            NM_ICB_DESC_SET, {.desc_size = BINDLESS_DESCRIPTOR_64B, .qword = desc_va});
+         words[n++] = pm4_pkt4_hdr(static_cast<uint16_t>(bl.reg), 2u);
+         words[n++] = static_cast<uint32_t>(bl.value);
+         words[n++] = static_cast<uint32_t>(bl.value >> 32);
+@@ -12298,8 +12299,15 @@ NmEmitStatus nm_pm4_a740_icb_render_record(NmIcbHeader *h, uint64_t va, uint32_t
+     }
+     words[skip] = NM_ICB_NOP(total - skip - 1u);
+     if (!tables) return NM_EMIT_OK;
+-    NmEmitStatus st = nm_a740_pack_ubo_descriptor(va + 4ull * h->vs_table_off, 256u, words + desc);
+-    if (st == NM_EMIT_OK) st = nm_a740_pack_ubo_descriptor(va + 4ull * h->fs_table_off, 256u, words + desc + 16u);
++    NmEmitStatus st = nm_a740_pack_ubo_descriptor(va + 4ull * h->vs_table_off, 256u, desc);
++    if (st == NM_EMIT_OK) st = nm_a740_pack_ubo_descriptor(va + 4ull * h->fs_table_off, 256u, desc + 16u);
++    // How long a buffer is nobody says: as long as a descriptor can tell.
++    static_assert(NM_ICB_D2 == (A6XX_TEX_MEMOBJ_2_STRUCTSIZETEXELS(1) | A6XX_TEX_MEMOBJ_2_TYPE(A6XX_TEX_BUFFER)) &&
++                  NM_ICB_D2_OFFSET(62u) == A6XX_TEX_MEMOBJ_2_STARTOFFSETTEXELS(31u));
++    for (uint32_t i = NM_ICB_BUFFER_SLOT(0u, 0); st == NM_EMIT_OK && i < h->desc_stride / 64u; ++i) {
++        st = nm_a740_pack_buffer_descriptor(64u, 1u << 28, desc + 16u * i);
++        desc[16u * i + 4u] = 0u;
++    }
+     return st;
+ }
+ 
+diff --git a/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc b/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
+index 628ebb3..c77ba80 100644
+--- a/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
++++ b/objc/NativeAdrenoMetalV2/NMV2IndirectCommandBuffer.inc
+@@ -8,7 +8,7 @@ static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
+ @interface NMV2IndirectRenderCommand : NSObject <MTLIndirectRenderCommand> {
+ @public
+     NMV2IndirectCommandBuffer *_icb;
+-    uint32_t *_rec;
++    uint32_t *_rec, *_desc;
+ }
+ @end
+ 
+@@ -40,6 +40,7 @@ static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
+ - (uint32_t *)_record:(NSUInteger)i {
+     return (uint32_t *)((uint8_t *)[_buf contents] + sizeof(NmIcbHeader) + i * (NSUInteger)_stride);
+ }
++- (uint32_t *)_descriptors:(NSUInteger)i { return [self _record:_count] + i * ([self _header]->desc_stride / 4u); }
+ 
+ + (instancetype)_withDevice:(NMV2DeviceMethods *)dev
+                  descriptor:(MTLIndirectCommandBufferDescriptor *)d
+@@ -52,15 +53,15 @@ static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
+     const BOOL compute = (d.commandTypes & kernels) != 0;
+     if (compute && (d.commandTypes & draws) != 0) return nil;
+     NmIcbHeader h{};
+-    auto record = [&](uint64_t va, uint32_t *words) {
++    auto record = [&](uint64_t va, uint64_t descVa, uint32_t *words, uint32_t *desc) {
+         return compute ? nm_pm4_a740_icb_compute_record(&h, !d.inheritPipelineState, va, words)
+-                       : nm_pm4_a740_icb_render_record(&h, va, words);
++                       : nm_pm4_a740_icb_render_record(&h, va, descVa, words, desc);
+     };
+     if (!d.inheritBuffers) {
+         h.vs_count = (uint32_t)MIN(compute ? d.maxKernelBufferBindCount : d.maxVertexBufferBindCount, 31u);
+         h.fs_count = compute ? 0u : (uint32_t)MIN(d.maxFragmentBufferBindCount, 31u);
+     }
+-    if (record(0ULL, nullptr) != NM_EMIT_OK) return nil;
++    if (record(0ULL, 0ULL, nullptr, nullptr) != NM_EMIT_OK) return nil;
+     NMV2IndirectCommandBuffer *c = [[NMV2IndirectCommandBuffer alloc] init];
+     c->_device = (id<MTLDevice>)dev;
+     c->_options = options;
+@@ -69,15 +70,18 @@ static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
+     c->_inheritBuffers = d.inheritBuffers;
+     c->_inheritPipeline = d.inheritPipelineState;
+     c->_pipelines = [NSMutableSet set];
+-    c->_buf = nm_v2_as_buffer([(id<MTLDevice>)dev newBufferWithLength:sizeof(h) + count * h.stride
++    c->_buf = nm_v2_as_buffer([(id<MTLDevice>)dev newBufferWithLength:sizeof(h) + count * (h.stride + h.desc_stride)
+                                                               options:MTLResourceStorageModeShared]);
+     if (!c->_buf || ![c->_buf contents]) return nil;
+     const uint64_t va = c->_buf->_res.gpu_va + sizeof(h);
+     h.records_lo = (uint32_t)va;
+     h.records_hi = (uint32_t)(va >> 32);
++    const uint64_t descVa = va + count * h.stride;
++    h.desc_lo = (uint32_t)descVa;
++    h.desc_hi = (uint32_t)(descVa >> 32);
+     *[c _header] = h;
+     for (NSUInteger i = 0; i < count; ++i) {
+-        if (record(va + i * c->_stride, [c _record:i]) != NM_EMIT_OK) return nil;
++        if (record(va + i * h.stride, descVa + i * h.desc_stride, [c _record:i], [c _descriptors:i]) != NM_EMIT_OK) return nil;
+     }
+     return c;
+ }
+@@ -92,6 +96,7 @@ static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
+     NMV2IndirectRenderCommand *r = [[NMV2IndirectRenderCommand alloc] init];
+     r->_icb = self;
+     r->_rec = [self _record:index];
++    r->_desc = [self _descriptors:index];
+     return r;
+ }
+ - (id<MTLIndirectComputeCommand>)indirectComputeCommandAtIndex:(NSUInteger)index {
+@@ -104,17 +109,25 @@ static inline NMV2IndirectCommandBuffer *nm_v2_as_icb(id obj) {
+ @end
+ 
+ @implementation NMV2IndirectRenderCommand
+-static void nm_v2_icb_set_vertex_buffer(const NmIcbHeader *h, uint32_t *rec, NSUInteger i, uint64_t va) {
++static void nm_v2_icb_set_descriptor(uint32_t *desc, NSUInteger slot, uint64_t va) {
++    desc += 16u * slot;
++    desc[2] = NM_ICB_D2 | NM_ICB_D2_OFFSET((uint32_t)va);
++    desc[4] = (uint32_t)va & ~63u;
++    desc[5] = (uint32_t)(va >> 32);
++}
++static void nm_v2_icb_set_vertex_buffer(const NmIcbHeader *h, uint32_t *rec, uint32_t *desc, NSUInteger i, uint64_t va) {
+     if (i >= h->vs_count) return;
+     uint32_t *vfd = rec + h->vfd_off + 4u * i, *entry = rec + h->vs_table_off + 2u * i;
+     vfd[1] = entry[0] = (uint32_t)va;
+     vfd[2] = entry[1] = (uint32_t)(va >> 32);
++    nm_v2_icb_set_descriptor(desc, NM_ICB_BUFFER_SLOT(i, 0), va);
+ }
+-static void nm_v2_icb_set_fragment_buffer(const NmIcbHeader *h, uint32_t *rec, NSUInteger i, uint64_t va) {
++static void nm_v2_icb_set_fragment_buffer(const NmIcbHeader *h, uint32_t *rec, uint32_t *desc, NSUInteger i, uint64_t va) {
+     if (i >= h->fs_count) return;
+     uint32_t *entry = rec + h->fs_table_off + 2u * i;
+     entry[0] = (uint32_t)va;
+     entry[1] = (uint32_t)(va >> 32);
++    nm_v2_icb_set_descriptor(desc, NM_ICB_BUFFER_SLOT(i, 1), va);
+ }
+ static uint64_t nm_v2_icb_buffer_va(id<MTLBuffer> buffer, NSUInteger offset) {
+     NMV2Buffer *b = nm_v2_as_buffer(buffer);
+@@ -133,14 +146,14 @@ static void nm_v2_icb_set_pipeline(uint32_t *rec, uint64_t handle) {
+     NMV2_LOCK_RAW(_icb->_lock) { [_icb->_pipelines addObject:p->_icbPso]; }
+ }
+ - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+-    nm_v2_icb_set_vertex_buffer([_icb _header], _rec, index, nm_v2_icb_buffer_va(buffer, offset));
++    nm_v2_icb_set_vertex_buffer([_icb _header], _rec, _desc, index, nm_v2_icb_buffer_va(buffer, offset));
+ }
+ - (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index {
+     (void)stride;
+     [self setVertexBuffer:buffer offset:offset atIndex:index];
+ }
+ - (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index {
+-    nm_v2_icb_set_fragment_buffer([_icb _header], _rec, index, nm_v2_icb_buffer_va(buffer, offset));
++    nm_v2_icb_set_fragment_buffer([_icb _header], _rec, _desc, index, nm_v2_icb_buffer_va(buffer, offset));
+ }
+ 
+ - (void)_draw:(MTLPrimitiveType)prim
+@@ -398,29 +411,30 @@ static NMV2TransientBO *nm_v2_icb_indirect_range(NMV2CommandBuffer *cb, NMV2Indi
+ - (BOOL)_runInheritedState:(NMV2IndirectCommandBuffer *)c pipeline:(NMV2RenderPipelineState *)p {
+     NmIcbHeader h{};
+     h.vs_count = h.fs_count = c->_inheritBuffers ? 31u : 0u;
+-    if (nm_pm4_a740_icb_render_record(&h, 0ULL, nullptr) != NM_EMIT_OK) return NO;
+-    NMV2TransientBO *bo = nm_v2_alloc_pooled_staging_bo_state(nm_v2_cb_device_state(_cmdBuf), nullptr, 0, h.stride, NO);
++    if (nm_pm4_a740_icb_render_record(&h, 0ULL, 0ULL, nullptr, nullptr) != NM_EMIT_OK) return NO;
++    NMV2TransientBO *bo = nm_v2_alloc_pooled_staging_bo_state(nm_v2_cb_device_state(_cmdBuf), nullptr, 0,
++                                                              h.stride + h.desc_stride, NO);
+     if (!bo || !bo->_res.cpu_ptr) {
+         [self _recordError:NM_V2_ERR_BACKEND message:@"indirect command state allocation failed"];
+         return NO;
+     }
+     nm_v2_cb_retain_fast(_cmdBuf, bo);
+-    uint32_t *rec = (uint32_t *)bo->_res.cpu_ptr;
+-    if (nm_pm4_a740_icb_render_record(&h, bo->_res.gpu_va, rec) != NM_EMIT_OK) return NO;
++    uint32_t *rec = (uint32_t *)bo->_res.cpu_ptr, *desc = rec + h.stride / 4u;
++    if (nm_pm4_a740_icb_render_record(&h, bo->_res.gpu_va, bo->_res.gpu_va + h.stride, rec, desc) != NM_EMIT_OK) return NO;
+     auto lease = [&](const NmV2ResourceInfo &r) {
+         nm_v2_batch_use_resource(_cmdBuf->_batch, r.token_id, r.token_generation, r.token_kind, r.token_flags, 0x300u);
+         return r.gpu_va;
+     };
+     for (uint32_t i = 0; i < h.vs_count; ++i) {
+         if (_slots->vertexBuffers[i]) {
+-            nm_v2_icb_set_vertex_buffer(&h, rec, i, lease(_slots->vertexBuffers[i]->_res) + _slots->vertexOffsets[i]);
++            nm_v2_icb_set_vertex_buffer(&h, rec, desc, i, lease(_slots->vertexBuffers[i]->_res) + _slots->vertexOffsets[i]);
+         } else if (_slots->vertexTransientBuffers[i]) {
+-            nm_v2_icb_set_vertex_buffer(&h, rec, i, lease(_slots->vertexTransientBuffers[i]->_res) + _slots->vertexOffsets[i]);
++            nm_v2_icb_set_vertex_buffer(&h, rec, desc, i, lease(_slots->vertexTransientBuffers[i]->_res) + _slots->vertexOffsets[i]);
+         }
+         if (_slots->fragmentBuffers[i]) {
+-            nm_v2_icb_set_fragment_buffer(&h, rec, i, lease(_slots->fragmentBuffers[i]->_res) + _slots->fragmentOffsets[i]);
++            nm_v2_icb_set_fragment_buffer(&h, rec, desc, i, lease(_slots->fragmentBuffers[i]->_res) + _slots->fragmentOffsets[i]);
+         } else if (_slots->fragmentTransientBuffers[i]) {
+-            nm_v2_icb_set_fragment_buffer(&h, rec, i, lease(_slots->fragmentTransientBuffers[i]->_res) + _slots->fragmentOffsets[i]);
++            nm_v2_icb_set_fragment_buffer(&h, rec, desc, i, lease(_slots->fragmentTransientBuffers[i]->_res) + _slots->fragmentOffsets[i]);
+         }
+     }
+     if (c->_inheritPipeline) {
+@@ -527,6 +541,12 @@ static NMV2TransientBO *nm_v2_icb_indirect_range(NMV2CommandBuffer *cb, NMV2Indi
+         for (const auto &p : h->compute_off ? kernel : render) {
+             if (p[1]) [self copyFromBuffer:s->_buf sourceOffset:from + p[0] * 4u toBuffer:d->_buf destinationOffset:to + p[0] * 4u size:p[1] * 4u];
+         }
++        if (h->desc_stride) {
++            const NSUInteger own = 64u * NM_ICB_BUFFER_SLOT(0u, 0), n = h->desc_stride;
++            [self copyFromBuffer:s->_buf sourceOffset:sizeof(NmIcbHeader) + s->_count * s->_stride + (range.location + i) * n + own
++                        toBuffer:d->_buf destinationOffset:sizeof(NmIcbHeader) + d->_count * d->_stride + (index + i) * n + own
++                            size:n - own];
++        }
+     }
+ }
+ @end
+diff --git a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+index db117e7..ecac418 100644
+--- a/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
++++ b/objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm
+@@ -20564,6 +20564,13 @@ static inline BOOL nm_v2_is_tiled63_color_tex_type(MTLTextureType t) {
+ }
+ 
+ static inline BOOL nm_v2_has_16bit_tiled63_view_hazard(MTLTextureDescriptor *desc, uint16_t fmt) {
++#if NM_A6XX
++    // Not storage formats: a write from a shader has no effect on a linear one and hangs the GPU on a tiled one.
++    if (desc && (desc.usage & MTLTextureUsageShaderWrite) != 0 &&
++        ((fmt >= NM_FMT_B5G6R5_UNORM && fmt <= NM_FMT_BGR5A1_UNORM) || fmt == NM_FMT_RGB9E5_FLOAT)) {
++        return YES;
++    }
++#endif
+     if (!desc || (desc.usage & MTLTextureUsagePixelFormatView) == 0) return NO;
+     switch (fmt) {
+         case NM_FMT_RG8_UNORM:
+diff --git a/schema/include/native_metal/icb_layout.h b/schema/include/native_metal/icb_layout.h
+index 6efe3cc..be8c29b 100644
+--- a/schema/include/native_metal/icb_layout.h
++++ b/schema/include/native_metal/icb_layout.h
+@@ -12,12 +12,18 @@
+  *   NM_ICB_R_*    pipeline and parameter draw states, buffer table base, registers
+  *   vfd_off       4 per vertex buffer (VFD_VERTEX_BUFFER_BASE, SIZE)
+  *   draw_off      the draw
+- *   ...           CP_NOP over the rest: two UBO descriptors and the buffer address tables they describe
++ *   ...           CP_NOP over the rest: the buffer address tables
++ * Its descriptors are outside, desc_stride bytes per command, for the CP not to fetch them: UBOs of the two
++ * tables, then the buffers at NM_ICB_BUFFER_SLOT for reads through the texture cache.
+  *
+  * Compute record: the same CP_NOP, a CP_WAIT_FOR_IDLE if the command has a barrier, the state of the pipeline
+  * (NM_ICB_C_PSO_WORDS, unless the encoder's is used), the rest at compute_off + NM_ICB_C_*, the table.
+  */
+ #define NM_ICB_DESC_SET 4u /* bindless set of the address tables: slot 0 vertex or kernel, slot 1 fragment */
++/* Dwords 2 to 5 of a buffer descriptor hold its address: these are the low bits, in 16 bit elements. */
++#define NM_ICB_D2 0x80000010u
++#define NM_ICB_D2_OFFSET(va) (((va) & 62u) << 15)
++#define NM_ICB_BUFFER_SLOT(i, fragment) (2u + 2u * (i) + ((fragment) ? 1u : 0u))
+ #define NM_ICB_GLOBAL_ADDR_MODE 0x80000000u /* global_addr_buffer_mask: compile for indirect commands */
+ #define NM_ICB_STRIDE 64u /* stride of an indirect draw that is a range of records, 64 bytes each unit */
+ #define NM_ICB_PRIM_KEEP_STATE 0u /* its primitive type: a record that sets state for the range after it */
+@@ -64,6 +70,8 @@ typedef struct NmIcbHeader {
+     uint32_t draw_off;
+     uint32_t vs_table_off, fs_table_off;
+     uint32_t vs_count, fs_count;
++    uint32_t desc_stride; /* bytes of descriptors per render command */
++    uint32_t desc_lo, desc_hi;
+     uint32_t compute_off; /* of a compute record, else 0 */
+-    uint32_t reserved[6];
++    uint32_t reserved[3];
+ } NmIcbHeader;
