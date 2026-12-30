@@ -3,6 +3,7 @@
 // second display: DisplayPort on a USB-C port, pipeline CTL 0, VIG 0 and 1, LM 0 and 1, INTF 0 or 4 (by port). If a monitor is connected at power-on, it is
 // brought up by UEFI, and here it is only switched to WindowServer surfaces without copying. Hot plug and unplug are reported by
 // the ADSP firmware (channel PMIC_RTR_ADSP_APPS), the link is brought up by DragonDp.cpp, the pipeline by startPipe().
+// The pointer on HDMI is a plane of its own, dragon_pointer(): moving it does not make WindowServer draw the desktop again.
 // The display class comes from ShengExternalDisplay.cpp (UniXNU-sheng, 82b9ecf): one mode, no UBWC and no resolution change.
 #include "DragonDp.h"
 #include "NativeLegacyRequest.h"
@@ -49,7 +50,7 @@ IOReturn dragonDisplaySendAsyncResult(io_user_reference_t *reference, IOReturn r
 
 namespace {
 constexpr uint32_t kColor = 200;                            // number of the only color mode
-constexpr unsigned kSlots = 4, kSlotPages = 16384;         // surfaces up to 64 MiB at addresses 1-2 GiB, one slot more for HDMI
+constexpr unsigned kSlots = 4, kSlotPages = 16384;         // surfaces up to 64 MiB at addresses 1-2 GiB, two slots more for HDMI: screen and pointer
 constexpr uint32_t kIova = 0x40000000;
 
 volatile uint32_t *gDpu;                                   // 0xae01000
@@ -147,7 +148,7 @@ void startPipe(const Pipe &pipe, unsigned interface, const ShengDpTiming &timing
   const uint32_t values[][2] = {{0x25c, 0xf0000 | pipe.pingpong}, {4, 0x800000}, {8, plan.hsync_ctl}, {0xc, plan.vsync_per_f0}, {0x14, plan.vsync_pw_f0}, {0x1c, plan.disp_vstart_f0},
     {0x24, plan.disp_vend_f0}, {0x2c, 0}, {0x34, 0}, {0x3c, plan.disp_hctl}, {0x40, 0}, {0x50, plan.pol_ctl}, {0x60, 0x111}, {0x64, plan.disp_hctl}, {0x8c, 0x11}, {0x90, 0x2100}};
   for (const auto &v : values) timer(interface, v[0]) = v[1];
-  const uint32_t control[][2] = {{pipe.layers[0][0], pipe.layers[0][1]}, {pipe.layers[1][0], pipe.layers[1][1]}, {0x14, 0xf0000000}, {0xe4, pipe.mergeBit}, {0xf4, 1u << interface}, {0xfc, 3u << pipe.fetch}, {0x134, 1u << interface}, {0x100, pipe.mergeBit}, {0x110, 1u << interface},
+  const uint32_t control[][2] = {{pipe.layers[0][0], pipe.layers[0][1]}, {pipe.layers[1][0], pipe.layers[1][1]}, {0x14, 0xf0000000}, {0xe4, pipe.mergeBit}, {0xf4, 1u << interface}, {0xfc, 3u << pipe.fetch}, {0x134, 1u << interface}, {0x100, pipe.mergeBit}, {0x110, 1u << interface}, {0x80, 0}, {0x84, 0},   // no pointer until it moves
     {0x18, 1u << 31 | 1 << 23 | 1 << 17 | pipe.mixerBits | 3 << pipe.planeBit}, {0x1c, 1}};
   for (const auto &v : control) gDpu[(pipe.control + v[0]) / 4] = v[1];
   __asm__ volatile("dsb sy" ::: "memory");
@@ -942,6 +943,48 @@ extern "C" IOMemoryMap *dragon_screen_set(unsigned index, PE_Video *video)
   return mapped;
 }
 
+// The pointer of the HDMI screen: DMA 2 above the desktop (LM 4 and 5 take their part of a plane, as in Linux). It is copied,
+// so the surface may be released at once. No pixels - hidden.
+extern "C" void dragon_pointer(const uint8_t *pixels, uint32_t stride, const uint32_t from[4], const uint32_t to[4])
+{
+  constexpr uint32_t kSide = 1024, kBytes = kSide * kSide * 4;
+  static IOBufferMemoryDescriptor *memory;
+  static uint32_t address, turn;
+  if (!gDpu || !(timer(kHdmi, 0) & 1)) return;             // no picture, screenUp() starts without a pointer
+  volatile uint32_t *plane = gDpu + 0x28000 / 4, *desktop = gDpu + kMain.planes / 4, *mixers = gDpu + kMain.mixers / 4, *control = gDpu + kMain.control / 4;
+  if (!memory && (memory = IOBufferMemoryDescriptor::withOptions(kIODirectionInOut, 2 * kBytes, 16384)) && memory->prepare() == kIOReturnSuccess)
+    address = mapSlot(kSlots + 1, memory);
+  const uint32_t halves = control[kMain.layers[1][0] / 4] ? 2 : 1;   // the firmware shows narrow modes through one mixer
+  int32_t left = 0, top = 0, right = 0, bottom = 0;        // the part that is on the screen
+  if (pixels && address && to[2] && to[3] && to[2] <= kSide && to[3] <= kSide) {
+    left = IOMax(int32_t(to[0]), 0); right = IOMin(int32_t(to[0] + to[2]), int32_t((mixers[1] & 0xffff) * halves));
+    top = IOMax(int32_t(to[1]), 0); bottom = IOMin(int32_t(to[1] + to[3]), int32_t(mixers[1] >> 16));
+  }
+  const bool on = right > left && bottom > top;
+  if (on) {
+    const uint32_t width = right - left, height = bottom - top, size = height << 16 | width;
+    turn ^= 1;                                             // the other half of the memory is on the screen
+    auto *out = static_cast<uint32_t *>(memory->getBytesNoCopy()) + turn * kSide * kSide;
+    for (uint32_t y = 0; y < height; ++y) {
+      const uint8_t *row = pixels + uint64_t(from[1] + (top - int32_t(to[1]) + y) * from[3] / to[3]) * stride;
+      for (uint32_t x = 0; x < width; ++x) memcpy(out + x, row + (from[0] + (left - int32_t(to[0]) + x) * from[2] / to[2]) * 4, 4);
+      clean(out, width * 4);
+      out += kSide;
+    }
+    for (uint32_t at = 0x44; at <= 0x78; at += 4) plane[at / 4] = desktop[at / 4];   // the firmware has not set it up
+    for (uint32_t at = 0x100; at <= 0x120; at += 0x10) { plane[at / 4] = 0; plane[at / 4 + 1] = 0; plane[at / 4 + 2] = size; }
+    plane[0] = size; plane[0xc / 4] = size; plane[8 / 4] = 0; plane[0x10 / 4] = uint32_t(top) << 16 | uint32_t(left);
+    plane[0x14 / 4] = address + turn * kBytes; plane[0x24 / 4] = kSide * 4;
+    plane[0x30 / 4] = 0x237ff; plane[0x34 / 4] = 0x3020001; plane[0x38 / 4] = 0x80000000;
+    for (uint32_t i = 0; i < halves; ++i) { mixers[(i * 0x1000 + 0x80) / 4] = 0x600; mixers[(i * 0x1000 + 0x84) / 4] = 0xff0000; }   // premultiplied alpha
+  }
+  for (uint32_t i = 0; i < halves; ++i) control[0x80 / 4 + i] = on ? 6 : 0;   // the desktop is 5
+  control[0xfc / 4] = (1u << halves) - 1 | on << 2;
+  __asm__ volatile("dsb sy" ::: "memory");
+  control[0x18 / 4] = 1 << 24 | 1 << 17 | (halves == 2 ? kMain.mixerBits : 1 << 10);   // from the next blanking
+  __asm__ volatile("dsb sy" ::: "memory");
+}
+
 static DragonDisplay *gDisplay;
 static bool gUp;
 // macOS numbers displays from the last one registered, and the login screen needs the first to be on: this one goes in before HDMI.
@@ -950,7 +993,7 @@ extern "C" void dragon_display_start(void)
   gDpu = map(0xae01000, 0x90000);
   uint64_t pagesPhysical = 0;
   gTable = allocate(16384, &gTablePhysical);
-  gPages = allocate((kSlots + 1) * kSlotPages * 8, &pagesPhysical);
+  gPages = allocate((kSlots + 2) * kSlotPages * 8, &pagesPhysical);
   void *handle = gDpu && gTable && gPages && dragon_dp_map() ? OSMetaClass::preModLoad(g_kernel_kmod_info.name) : nullptr;
   if (!handle) return;
   bool live = false;                                       // the firmware already drives the external monitor through CTL 0
@@ -959,7 +1002,7 @@ extern "C" void dragon_display_start(void)
   gUp = live && readMode();
   for (uint64_t i = 2; i < 64; ++i) gTable[i] = i << 30 | 1ull << 10 | 3ull << 8 | 1ull << 6 | 1;   // the UEFI buffer, mapped one to one
   gTable[1] = (gTablePhysical + 4096) | 3;
-  for (unsigned i = 0; i < (kSlots + 1) * kSlotPages / 512; ++i) gTable[512 + i] = (pagesPhysical + i * 4096) | 3;
+  for (unsigned i = 0; i < (kSlots + 2) * kSlotPages / 512; ++i) gTable[512 + i] = (pagesPhysical + i * 4096) | 3;
   clean(gTable, 16384);
   dragon_display_init();
   IOService *parent = IOService::getResourceService();

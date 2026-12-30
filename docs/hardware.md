@@ -123,6 +123,12 @@ the system cannot create a key request (error -42966).
   blanking: the INTF block of display controller MDSS0 gives the scan line (`dragon_vblank`, `device/patches/display/vblank.patch`).
 - WindowServer counts the next frame from the reported display time, so that time is tied to the scanout. With the end of the copy
   reported instead it was 52 frames per second, not 60.
+- The HDMI pointer is a hardware plane, DMA 2 (`dragon_pointer`, `device/patches/display/z-pointer-plane.patch`). Before v0.3.1 each movement
+  of the mouse made WindowServer draw the desktop again, so the pointer was as slow as the frame. With a page that takes three refreshes per
+  frame (20 layers of blur, 1440p) it moved 19 times a second, now 58-60. The enlarged pointer (shake to find) is still drawn by WindowServer.
+  UEFI shows 1080p through one layer mixer, and 1440p goes through two: the pointer has to be set up in each. The boot argument
+  `pointer-plane=0` in `EFI/UniXNU/unixnu.toml` returns the old way. Tested with the capture device at 1080p and 1440p, 60 Hz, on 27.3.1, also after sleep.
+  Not tested: real monitors, 75 Hz, and the beta of 27.3, for which it was only built. The USB-C display has no such plane.
 - UEFI chooses the first HDMI mode. After that `DragonDisplay.cpp` watches HPD, reads the EDID of the new monitor, trains the link again and
   gives macOS the new list of modes (`device/patches/display/modes.patch`).
 - UEFI leaves the DP link register `+0x50` at 1, which buffers the stream parameters: the new ones read back, but the old mode stays on the
