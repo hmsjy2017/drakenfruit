@@ -10,6 +10,8 @@ from source takes another 25 and 10 minutes.
     git clone https://github.com/wf1nder/drakenfruit && cd drakenfruit
     make
 
+This builds for the first version in `versions.txt`; `PROFILE=macos-27.3-26C5035r make` takes another one.
+
 The result is `work/esp`, the contents of the EFI partition. `tools/build.sh` has these steps, which you can also run one by one
 (`make kernel`):
 
@@ -62,7 +64,7 @@ from its origin with `UPSTREAM=1`. `tools/release.sh DIRECTORY` makes fresh copi
 | `install.sh`, `installer/` | the installer and its helpers |
 | `device/` | the UniXNU board description: `board.toml`, device tree, drivers (`package/`), patches, Wi-Fi |
 | `device/vendor/sheng/` | files taken from the UniXNU port for another Qualcomm device |
-| `patches/` | changes to UniXNU itself, metal2vulkan, Turnip, AdrenoMetal and NativeMetal |
+| `patches/` | changes to UniXNU itself, metal2vulkan, Turnip, AdrenoMetal and NativeMetal; `patches/<build>/` only for that build of macOS |
 | `audio/`, `bluetooth/`, `wifi/` | parts that run inside macOS |
 | `docker/`, `tools/` | toolchain and scripts |
 

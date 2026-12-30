@@ -1,0 +1,621 @@
+diff --git a/components.toml b/components.toml
+index 1675ac2..dfc2ff4 100644
+--- a/components.toml
++++ b/components.toml
+@@ -9,7 +9,7 @@ repository = "https://github.com/UniXNU/ArmCpu.git"
+ revision = "42c850d574d20ad2f4e0eda483b2238875b57111"
+ path = "drivers/ArmCpu"
+ hardware = ["ARM GICv3", "ARM generic timer"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = []
+ verified_devices = []
+ dependencies = []
+@@ -28,7 +28,7 @@ repository = "https://github.com/UniXNU/ArmDTPlatform.git"
+ revision = "e8bd8d5de395c6cbc00d762c1bef57dbd15a448d"
+ path = "drivers/ArmDTPlatform"
+ hardware = ["ARM64"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = []
+ verified_devices = []
+ dependencies = []
+@@ -86,7 +86,7 @@ repository = "https://github.com/UniXNU/Adreno740.git"
+ revision = "0bd6c5e4528833401bd635224862c3f111587866"
+ path = "drivers/Adreno740"
+ hardware = ["Adreno 740", "SM8550"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["ZAP firmware", "GPU power policy", "reserved memory"]
+ verified_devices = ["sheng"]
+ dependencies = ["Sm8550Platform", "AdrenoPM4", "AdrenoFirmware", "ArmSmmu4K"]
+@@ -107,7 +107,7 @@ repository = "https://github.com/UniXNU/NativeMetal.git"
+ revision = "677cdbbbf86035ee912ffb716b95d8339c5664fe"
+ path = "drivers/NativeMetal"
+ hardware = ["Adreno 740", "SM8550", "kernel GPU user-client ABI"]
+-os_abi = ["ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["display integration"]
+ verified_devices = ["sheng"]
+ dependencies = ["Adreno740", "AdrenoPM4"]
+@@ -127,7 +127,7 @@ repository = "https://github.com/UniXNU/AdrenoMetal.git"
+ revision = "a28c12ee2abee7ad6297c43f54a2629a6c3c33d1"
+ path = "drivers/AdrenoMetal"
+ hardware = ["Turnip Darwin backend", "kernel GPU user-client ABI"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["display integration", "shader cache"]
+ verified_devices = ["sheng"]
+ dependencies = ["Adreno740", "AdrenoPM4"]
+@@ -147,7 +147,7 @@ repository = "https://github.com/UniXNU/ShengUfs.git"
+ revision = "31f953f472bc6c06a0483585583283a7fb3ff2ce"
+ path = "drivers/ShengUfs"
+ hardware = ["SM8550 UFS controller"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["sheng userdata layout", "SM8550 clocks and SMMU"]
+ verified_devices = ["sheng"]
+ dependencies = ["VirtioMmioBlock", "VerifiedRoot"]
+@@ -169,7 +169,7 @@ repository = "https://github.com/UniXNU/ShengHidInput.git"
+ revision = "d28309218dc11839d1478d384dcc5bdfc5d3563c"
+ path = "drivers/ShengHidInput"
+ hardware = ["sheng touch event source"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["touch coordinates and event globals"]
+ verified_devices = ["sheng"]
+ dependencies = ["ShengNovatekTouch"]
+@@ -190,7 +190,7 @@ repository = "https://github.com/UniXNU/ShengNovatekTouch.git"
+ revision = "a716c517f32d2777988b85b07e7e4a627e2f7070"
+ path = "drivers/ShengNovatekTouch"
+ hardware = ["Novatek NT36532/NT36532E"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["sheng sensor matrix and coordinates"]
+ verified_devices = ["sheng"]
+ dependencies = ["QcomGeniSpi"]
+@@ -211,7 +211,7 @@ repository = "https://github.com/UniXNU/QcomGeniSpi.git"
+ revision = "eac47baefe6a5d2368a70351e6ad1b6361bedbe2"
+ path = "drivers/QcomGeniSpi"
+ hardware = ["Qualcomm GENI SPI"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["MMIO and DMA callbacks", "clocks and pins"]
+ verified_devices = []
+ dependencies = []
+@@ -232,7 +232,7 @@ repository = "https://github.com/UniXNU/GopFramebuffer.git"
+ revision = "46de784793bef981aa94b00751e13c836bb9811a"
+ path = "drivers/GopFramebuffer"
+ hardware = ["UEFI GOP framebuffer"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["framebuffer handoff", "display power hooks"]
+ verified_devices = ["sheng"]
+ dependencies = []
+@@ -254,7 +254,7 @@ repository = "https://github.com/UniXNU/SoftwareAES.git"
+ revision = "f0a748968973a1eb865d431e358cf1be902dbb11"
+ path = "drivers/SoftwareAES"
+ hardware = ["XNU AES routines"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = []
+ verified_devices = []
+ dependencies = []
+@@ -276,7 +276,7 @@ repository = "https://github.com/UniXNU/AppleKeyStoreState.git"
+ revision = "f08daaacce161c5eb462c5fc29fc3aded248e1a9"
+ path = "drivers/AppleKeyStoreState"
+ hardware = ["AppleKeyStore ABI"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["platform state callbacks"]
+ verified_devices = []
+ dependencies = []
+@@ -298,7 +298,7 @@ repository = "https://github.com/UniXNU/RamBlock.git"
+ revision = "847e7207056bd9d2b93543b43cc272fdf6ebf57d"
+ path = "drivers/RamBlock"
+ hardware = ["RAM block backing"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["optional persistent storage backend"]
+ verified_devices = []
+ dependencies = []
+@@ -320,7 +320,7 @@ repository = "https://github.com/UniXNU/VirtioMmioBlock.git"
+ revision = "4e1013eb8c45077b57f8d38d61b389fe899ea1c3"
+ path = "drivers/VirtioMmioBlock"
+ hardware = ["VirtIO 1.2 modern MMIO split queues"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = []
+ verified_devices = []
+ dependencies = []
+@@ -342,7 +342,7 @@ repository = "https://github.com/UniXNU/VirtioMmioConsole.git"
+ revision = "70253216890b2afcaa6333948726f896f84fc757"
+ path = "drivers/VirtioMmioConsole"
+ hardware = ["VirtIO 1.2 modern MMIO split queues"]
+-os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-17.7.11-21H461", "ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = []
+ verified_devices = []
+ dependencies = []
+@@ -520,7 +520,7 @@ repository = "https://github.com/UniXNU/QcaBluetooth.git"
+ revision = "f61266ce4e54bafd0986f967201b0fcc77406f6f"
+ path = "drivers/QcaBluetooth"
+ hardware = ["Qualcomm WCN7850 UART controller", "Qualcomm GENI UART"]
+-os_abi = ["ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["WCN power, clocks, pins and IRQs", "mapped DMA addresses", "firmware files"]
+ verified_devices = ["sheng"]
+ dependencies = []
+@@ -540,7 +540,7 @@ repository = "https://github.com/UniXNU/QcomDwc3.git"
+ revision = "f5edd26d8c539a4faff2c6de151ba4a3c8796bde"
+ path = "drivers/QcomDwc3"
+ hardware = ["Qualcomm DWC3 USB controller", "Synopsys eUSB2 PHY and PM8550B repeater", "QMP USB3/DP PHY", "PS5169 retimer"]
+-os_abi = ["ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["USB rails and clocks", "stage 1 SMMU context", "UCSI over the charger channel", "prelink roots for the USB stacks"]
+ verified_devices = ["sheng"]
+ dependencies = []
+@@ -636,7 +636,7 @@ repository = "https://github.com/UniXNU/QcomIris.git"
+ revision = "99942ebc94a8c3bfff8217fae3c12af66b0a4817"
+ path = "drivers/QcomIris"
+ hardware = ["Qualcomm SM8550 Iris VPU"]
+-os_abi = ["ipados-27.0.1-24A446", "macos-27.3-26C5035r"]
++os_abi = ["ipados-27.0.1-24A446", "macos-27.3.1-26C91"]
+ board_dependencies = ["VPU firmware", "clocks, power domains, and SMMU"]
+ verified_devices = ["sheng"]
+ dependencies = []
+diff --git a/profiles/os/macos-27.3-26C5035r/configs/macos.config b/profiles/os/macos-27.3.1-26C91/configs/macos.config
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/configs/macos.config
+rename to profiles/os/macos-27.3.1-26C91/configs/macos.config
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/contig-search-report.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/contig-search-report.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/contig-search-report.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/contig-search-report.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-compressed-text-revalidation.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-compressed-text-revalidation.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-compressed-text-revalidation.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-compressed-text-revalidation.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-native4k-lazy.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-native4k-lazy.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-native4k-lazy.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-native4k-lazy.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-native4k-parallel.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-native4k-parallel.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-native4k-parallel.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-native4k-parallel.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-native4k-stats.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-native4k-stats.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-native4k-stats.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-native4k-stats.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-signed-text-revalidation.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-signed-text-revalidation.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-signed-text-revalidation.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-signed-text-revalidation.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-timebase-fixup-revalidation.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-timebase-fixup-revalidation.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cshash-timebase-fixup-revalidation.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cshash-timebase-fixup-revalidation.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cssha-digest-time.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cssha-digest-time.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/cssha-digest-time.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/cssha-digest-time.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/gpubundle-system-extensions-view.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/gpubundle-system-extensions-view.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/gpubundle-system-extensions-view.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/gpubundle-system-extensions-view.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/gpucache-system-shader-cache-view.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/gpucache-system-shader-cache-view.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/gpucache-system-shader-cache-view.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/gpucache-system-shader-cache-view.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/gpupool-device-pager-close.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/gpupool-device-pager-close.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/gpupool-device-pager-close.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/gpupool-device-pager-close.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/iokit-dt-property-miss-report.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/iokit-dt-property-miss-report.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/iokit-dt-property-miss-report.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/iokit-dt-property-miss-report.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/iokit-fairplay-uc-call-report.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/iokit-fairplay-uc-call-report.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/iokit-fairplay-uc-call-report.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/iokit-fairplay-uc-call-report.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/kmem-alloc-failure-report.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/kmem-alloc-failure-report.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/kmem-alloc-failure-report.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/kmem-alloc-failure-report.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/kperf-static-if-builtin-args.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/kperf-static-if-builtin-args.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/kperf-static-if-builtin-args.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/kperf-static-if-builtin-args.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/kperf-timebase-scale-no-division.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/kperf-timebase-scale-no-division.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/kperf-timebase-scale-no-division.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/kperf-timebase-scale-no-division.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-4k-zone-va-budget.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-4k-zone-va-budget.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-4k-zone-va-budget.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-4k-zone-va-budget.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-addon-applications.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-addon-applications.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-addon-applications.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-addon-applications.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-addon-sbin.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-addon-sbin.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-addon-sbin.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-addon-sbin.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-apfs-boot-shim.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-apfs-boot-shim.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-apfs-boot-shim.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-apfs-boot-shim.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-app-cryptex.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-app-cryptex.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-app-cryptex.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-app-cryptex.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-bt-h4-prestop-pac-guard.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-bt-h4-prestop-pac-guard.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-bt-h4-prestop-pac-guard.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-bt-h4-prestop-pac-guard.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-corebrightness-physical-blcontrol.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-corebrightness-physical-blcontrol.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-corebrightness-physical-blcontrol.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-corebrightness-physical-blcontrol.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-darwin26-kpi.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-darwin26-kpi.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-darwin26-kpi.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-darwin26-kpi.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-disable-ios-cs-enforcement.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-disable-ios-cs-enforcement.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-disable-ios-cs-enforcement.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-disable-ios-cs-enforcement.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-droidvm-k27-parity.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-droidvm-k27-parity.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-droidvm-k27-parity.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-droidvm-k27-parity.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-dyld-16k-image-alignment.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-dyld-16k-image-alignment.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-dyld-16k-image-alignment.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-dyld-16k-image-alignment.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-end-rename-swap.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-end-rename-swap.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-end-rename-swap.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-end-rename-swap.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-exec-log.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-exec-log.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-exec-log.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-exec-log.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-gpu-bundle-stale-dylib-cleanup.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-gpu-bundle-stale-dylib-cleanup.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-gpu-bundle-stale-dylib-cleanup.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-gpu-bundle-stale-dylib-cleanup.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-gpu-bundles-sandbox-map.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-gpu-bundles-sandbox-map.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-gpu-bundles-sandbox-map.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-gpu-bundles-sandbox-map.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-gpu-bundles.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-gpu-bundles.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-gpu-bundles.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-gpu-bundles.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-hardware-volume.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-hardware-volume.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-hardware-volume.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-hardware-volume.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-jetsam-swap-policy.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-jetsam-swap-policy.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-jetsam-swap-policy.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-jetsam-swap-policy.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-kqworkloop-limits.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-kqworkloop-limits.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-kqworkloop-limits.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-kqworkloop-limits.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-locationd-state-deadlock.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-locationd-state-deadlock.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-locationd-state-deadlock.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-locationd-state-deadlock.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-machine-config.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-machine-config.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-machine-config.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-machine-config.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-materialize-library-apple.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-materialize-library-apple.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-materialize-library-apple.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-materialize-library-apple.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-owner-data-firmlinks.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-data-firmlinks.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-owner-data-firmlinks.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-root-authenticated-open.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-owner-root-authenticated-open.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-root-authenticated-open.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-owner-root-authenticated-open.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-owner-volume-group.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-owner-volume-group.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-owner-volume-group.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-perf-strip-dev-overhead.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-perf-strip-dev-overhead.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-perf-strip-dev-overhead.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-perf-strip-dev-overhead.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-read-only-system-volume.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-read-only-system-volume.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-read-only-system-volume.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-read-only-system-volume.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-rw-held-report.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-rw-held-report.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-rw-held-report.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-rw-held-report.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-service-port-derive-check.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-service-port-derive-check.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-service-port-derive-check.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-service-port-derive-check.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-target-kernel.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-target-kernel.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-target-kernel.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-target-kernel.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-one-volume.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-union-one-volume.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-one-volume.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-union-one-volume.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-union-shutdown.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-union-shutdown.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-union-shutdown.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-user-address-space.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-user-address-space.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-user-address-space.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-user-address-space.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-verbose-text-console.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-verbose-text-console.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-verbose-text-console.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-verbose-text-console.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-vm-volume.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-vm-volume.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-vm-volume.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-vm-volume.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-vmm-present-proc-filter.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-vmm-present-proc-filter.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/macos-vmm-present-proc-filter.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/macos-vmm-present-proc-filter.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/memwired-cs-lazy-page-chunks.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/memwired-cs-lazy-page-chunks.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/memwired-cs-lazy-page-chunks.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/memwired-cs-lazy-page-chunks.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/memwired-kc-segment-release.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/memwired-kc-segment-release.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/memwired-kc-segment-release.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/memwired-kc-segment-release.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/owner-compat-inject.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/owner-compat-inject.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/owner-compat-inject.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/owner-compat-inject.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/payload-addon-release.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/payload-addon-release.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/payload-addon-release.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/payload-addon-release.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/payload-boot-memory-report.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/payload-boot-memory-report.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/payload-boot-memory-report.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/payload-boot-memory-report.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/payload-radix-root-at-startup.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/payload-radix-root-at-startup.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/payload-radix-root-at-startup.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/payload-radix-root-at-startup.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/platform-error-name-address.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/platform-error-name-address.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/platform-error-name-address.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/platform-error-name-address.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/switch-dyld-shared-region-lazy-cow.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/switch-dyld-shared-region-lazy-cow.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/switch-dyld-shared-region-lazy-cow.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/switch-dyld-shared-region-lazy-cow.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/switch-memorystatus-clean-warn.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/switch-memorystatus-clean-warn.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/switch-memorystatus-clean-warn.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/switch-memorystatus-clean-warn.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/timebase-user-scaled-read.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/timebase-user-scaled-read.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/timebase-user-scaled-read.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/timebase-user-scaled-read.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/vfs-union-below-walk.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/vfs-union-below-walk.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/vfs-union-below-walk.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/vfs-union-below-walk.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/vfs-union-readdir-report.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/vfs-union-readdir-report.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/vfs-union-readdir-report.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/vfs-union-readdir-report.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/vmwait-vnode-pager-peek-name.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/vmwait-vnode-pager-peek-name.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/vmwait-vnode-pager-peek-name.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/vmwait-vnode-pager-peek-name.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/window-memory-excluded-ranges.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/window-memory-excluded-ranges.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/window-memory-excluded-ranges.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/window-memory-excluded-ranges.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/window-outside-memory-adoption.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/window-outside-memory-adoption.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/window-outside-memory-adoption.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/window-outside-memory-adoption.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/xnuconfig-macos-idle-compressor.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/xnuconfig-macos-idle-compressor.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/xnuconfig-macos-idle-compressor.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/xnuconfig-macos-idle-compressor.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/xnuconfig-macos-memorystatus-policy.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/xnuconfig-macos-memorystatus-policy.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/xnuconfig-macos-memorystatus-policy.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/xnuconfig-macos-memorystatus-policy.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/xnuconfig-macos-pageout-balance.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/xnuconfig-macos-pageout-balance.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/xnuconfig-macos-pageout-balance.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/xnuconfig-macos-pageout-balance.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/xnuconfig-timebase-trap-count.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/xnuconfig-timebase-trap-count.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/xnuconfig-timebase-trap-count.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/xnuconfig-timebase-trap-count.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu-12377/xnuconfig-work-interval-counters.patch b/profiles/os/macos-27.3.1-26C91/patches/xnu-12377/xnuconfig-work-interval-counters.patch
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu-12377/xnuconfig-work-interval-counters.patch
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu-12377/xnuconfig-work-interval-counters.patch
+diff --git a/profiles/os/macos-27.3-26C5035r/patches/xnu/series b/profiles/os/macos-27.3.1-26C91/patches/xnu/series
+similarity index 100%
+rename from profiles/os/macos-27.3-26C5035r/patches/xnu/series
+rename to profiles/os/macos-27.3.1-26C91/patches/xnu/series
+diff --git a/profiles/os/macos-27.3-26C5035r/profile.toml b/profiles/os/macos-27.3.1-26C91/profile.toml
+similarity index 92%
+rename from profiles/os/macos-27.3-26C5035r/profile.toml
+rename to profiles/os/macos-27.3.1-26C91/profile.toml
+index 9fd2f06..98c7ed7 100644
+--- a/profiles/os/macos-27.3-26C5035r/profile.toml
++++ b/profiles/os/macos-27.3.1-26C91/profile.toml
+@@ -1,10 +1,10 @@
+ ["os"]
+-"name" = "macos-27.3-26C5035r"
++"name" = "macos-27.3.1-26C91"
+ "arch" = "arm64e"
+ "darwin" = "25.5.0"
+-# No Darwin 26 XNU source is published yet. 26C5035r runs on the xnu-12377 kernel with the Darwin 26
++# No Darwin 26 XNU source is published yet. 26C91 runs on the xnu-12377 kernel with the Darwin 26
+ # system calls, the macOS KPIs and the macOS build target added (patches/xnu/series); move to the
+-# Darwin 26 tag when Apple publishes it. Apple's own kernel of this release is xnu-13432.60.57.
++# Darwin 26 tag when Apple publishes it. Apple's own kernel of this release is xnu-13432.61.2.
+ "xnu_version" = "12377.121.6"
+ "xnu_revision" = "ac9718fb1af618d5ce8678d0dc6e8a58f252216f"
+ # 12377 carries iokit/DriverKit; EXTERNAL_HEADERS/TrustCache comes from the last tag that ships it.
+@@ -20,10 +20,10 @@
+ 
+ 
+ ["ipsw"]
+-"url" = "https://updates.cdn-apple.com/2026FallSeed/53df7654-4865-4259-8dae-30177b76f104/UniversalMac_27.3_26C5035r_Restore.ipsw"
++"url" = "https://updates.cdn-apple.com/2026FallFCS/b4fd2908-58c9-4027-b19b-0a631089ba22/UniversalMac_27.3.1_26C91_Restore.ipsw"
+ "product" = "Mac17,11"
+-"version" = "27.3"
+-"build" = "26C5035r"
++"version" = "27.3.1"
++"build" = "26C91"
+ "device_class" = "k114cap"
+ "chip_id" = 24656
+ "board_id" = 4
+@@ -37,7 +37,7 @@
+ "kernel" = "build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/mach.development.bcm2837.unstripped.noctf"
+ # kernelcache.release.mac17j decompressed. mac17j keeps full symbol tables on the kernel and every kext,
+ # so the prelink map is built from names; the fileset stays at its linked addresses, there is no slide.
+-"kernelcache_sha256" = "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9"
++"kernelcache_sha256" = "0c825660283362c6cfaf03a042f4d3e819d1c83d75b9d8fef980db0965157b87"
+ # The fileset roots of the macOS startup closure (BaseSystem is not part of it; the installed system
+ # volume carries everything), with the USB device and host stacks. USB host mode reaches AppleOnboardSerial
+ # and AppleSMC only through a metaclass in an OSDynamicCast, and they bring RTBuddy, AppleA7IOP and more:
+@@ -62,7 +62,7 @@
+ "roots" = ["com.apple.AppleFSCompression.AppleFSCompressionTypeZlib", "com.apple.AppleFSCompression.AppleFSCompressionTypeDataless", "com.apple.driver.AppleARMPlatform", "com.apple.driver.AppleARMWatchdogTimer", "com.apple.driver.AppleAudioClockLibs", "com.apple.driver.AppleCredentialManager", "com.apple.driver.AppleEffaceableStorage", "com.apple.driver.AppleIISController", "com.apple.driver.AppleM2ScalerCSCDriver", "com.apple.driver.AppleMobileFileIntegrity", "com.apple.driver.ApplePMGR", "com.apple.driver.IODARTFamily", "com.apple.filesystems.apfs", "com.apple.filesystems.hfs.kext", "com.apple.iokit.CoreAnalyticsFamily", "com.apple.iokit.IOAVFamily", "com.apple.iokit.IOAudio2Family", "com.apple.iokit.IOCECFamily", "com.apple.iokit.IOCryptoAcceleratorFamily", "com.apple.iokit.IOGPUFamily", "com.apple.iokit.IOHDCPFamily", "com.apple.iokit.IOMobileGraphicsFamily", "com.apple.iokit.IOReportFamily", "com.apple.iokit.IOSlowAdaptiveClockingFamily", "com.apple.iokit.IOStorageFamily", "com.apple.iokit.IOSurface", "com.apple.kec.Libm", "com.apple.kec.corecrypto", "com.apple.kext.AppleMatch", "com.apple.kext.CoreTrust", "com.apple.security.AppleImage4", "com.apple.security.sandbox", "com.apple.security.quarantine", "com.apple.AppleSystemPolicy", "com.apple.iokit.IOHIDFamily", "com.apple.iokit.IOTimeSyncFamily", "com.apple.plugin.IOgPTPPlugin", "com.apple.driver.AppleDiskImages2", "com.apple.driver.DiskImages", "com.apple.driver.DiskImages.FileBackingStore", "com.apple.driver.DiskImages.KernelBacked", "com.apple.driver.DiskImages.RAMBackingStore", "com.apple.driver.DiskImages.ReadWriteDiskImage", "com.apple.driver.DiskImages.UDIFDiskImage", "com.apple.driver.AppleMultitouchDriver", "com.apple.iokit.IONetworkingFamily", "com.apple.iokit.IOUSBDeviceFamily", "com.apple.driver.AppleUSBXDCI", "com.apple.driver.AppleUSBDeviceMux", "com.apple.iokit.IOUSBHostFamily", "com.apple.driver.usb.AppleUSBXHCI", "com.apple.driver.usb.AppleUSBHub", "com.apple.driver.usb.AppleUSBHostCompositeDevice", "com.apple.driver.usb.IOUSBHostHIDDevice", "com.apple.iokit.IOUSBMassStorageDriver", "com.apple.iokit.IOSCSIArchitectureModelFamily", "com.apple.iokit.IOSCSIBlockCommandsDevice", "com.apple.iokit.IOBluetoothFamily", "com.apple.iokit.IO80211Family", "com.apple.iokit.EndpointSecurity", "com.apple.driver.AppleHIDKeyboard", "com.apple.driver.AppleTopCaseHIDEventDriver", "com.apple.driver.AppleInputDeviceSupport", "com.apple.iokit.IOGraphicsFamily", "com.apple.driver.driverkit.serial", "com.apple.UVCService", "com.apple.driver.AppleFDEKeyStore", "com.apple.filesystems.lifs", "com.apple.kec.Compression", "com.apple.kext.triggers", "com.apple.filesystems.smbfs", "com.apple.driver.FairPlayIOKit", "com.apple.driver.AppleTopCaseDriverV2", "!com.apple.driver.AppleOnboardSerial", "!com.apple.driver.AppleSMC", "!com.apple.driver.AppleSEPManager", "!com.apple.driver.IOSlaveProcessor"]
+ # _amfi_register_mac_policy: calls _initializeAppleMobileFileIntegrity and returns 0. AMFI __start does not
+ # register the policy; the kernel patch calls this routine early.
+-"early_security_init" = "com.apple.driver.AppleMobileFileIntegrity=0xfffffe0009840dd4"
++"early_security_init" = "com.apple.driver.AppleMobileFileIntegrity=0xfffffe00098497a8"
+ 
+ 
+ ["adt"]
+@@ -87,8 +87,8 @@
+ # The boot volume, as iBoot names it: kern.bootuuid and kern.apfsprebootuuid read these (kern_sysctl.c), and launchd, logd,
+ # tzlinkd and dyld ask for them to find /System/Volumes/Preboot/<uuid>. The booted System volume here is the OS image
+ # (os_volume_uuid below) in no volume group, so both carry its UUID, as efiboot sets both to one UUID on Intel Macs.
+-"boot-uuid" = "84581E99-85BE-4957-AC53-2947E887B3E4"
+-"apfs-preboot-uuid" = "84581E99-85BE-4957-AC53-2947E887B3E4"
++"boot-uuid" = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
++"apfs-preboot-uuid" = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
+ 
+ 
+ ["adt"."chosen"."u32"]
+@@ -223,13 +223,13 @@ windows = [{ name = "OS", component = "OS" }, { name = "SystemOS", component = "
+ 
+ [root]
+ # The OS and Cryptex1,SystemOS disk images: APFS volume UUIDs and image digests the root policies sign.
+-os_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
+-os_image_sha256 = "40d8282eb8650da9b4d7437a981764c48d47ee4bdc5b8b362248f25ecbce0e70"
+-systemos_volume_uuid = "6678E466-2F88-4C56-9408-DC7361BAA0BA"
+-systemos_image_sha256 = "14330ed990fe7022114b10718f4defe3049d49b6e5d52fd3ac71a487541cd1f3"
+-app_volume_uuid = "F2AEA010-C8EB-4AF8-92A9-4B90781CD668"
+-app_image_sha256 = "797bb1e07e354e80e75d3be2658d8f586b343dbdc05cb93cb880e772ab0d23d1"
++os_volume_uuid = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
++os_image_sha256 = "efda5932e82e16be774cc93f6fb75072dfc8033f44f2c4a7bcfd0ebc90679f02"
++systemos_volume_uuid = "5D539B86-239C-47DB-AF3B-814AC7D54482"
++systemos_image_sha256 = "fb1c25bc24936addb7dbf524db6d57fb552abf5fdb4598d2631bbd28d5d2c4fc"
++app_volume_uuid = "8954AB8F-1EC7-4520-B41C-D1739B3E5597"
++app_image_sha256 = "dce4486e4d8e380b32fff4500e10c60cd97ede2dccfa8a5e2b63f7a85d31a326"
+ 
+ 
+ [payload.adt]
+-root_match_volume_uuid = "84581E99-85BE-4957-AC53-2947E887B3E4"
++root_match_volume_uuid = "F0E48403-5DA1-4FCB-9A47-9ECA8B7D9D5A"
+diff --git a/scripts/build-adreno740-accelerator.py b/scripts/build-adreno740-accelerator.py
+index 8ce0e6b..0ff2988 100644
+--- a/scripts/build-adreno740-accelerator.py
++++ b/scripts/build-adreno740-accelerator.py
+@@ -41,7 +41,7 @@ FILESET = ARCH == 'arm64e' and IOS_VERSION.split('.')[0] == '27'
+ BUILD = os.environ.get('UNIXNU_IPSW_BUILD') or '24A446'
+ if os.environ.get('UNIXNU_XNU_TARGET') != 'macosx':
+     BUILD = '24A446'
+-BASE = 'IOAccelerator' if BUILD == '26C5035r' else 'IOAcceleratorES'
++BASE = 'IOAccelerator' if BUILD == '26C91' else 'IOAcceleratorES'
+ plan_path = ROOT / (f'build/gpu-analysis/ioaccelerator-base-abi-{BUILD}.json' if FILESET else 'build/gpu-analysis/ioaccelerator-base-abi.json')
+ # The audit of the original base class needs the hardware-observed parent evidence of the audited kernel; its recorded result
+ # ships with the scripts and seeds a fresh tree.
+@@ -53,7 +53,7 @@ if not plan_path.exists():
+     print(run(['python3', ROOT / 'scripts/audit-target-accelerator-base.py'], text=True), end='')
+ plan = json.loads(plan_path.read_text())
+ # IOService has 168 vtable entries in the iOS-target kernel and 272 in the macOS-target one (padded kext vtables).
+-SERVICE_ENTRIES = 272 if BUILD == '26C5035r' else 168
++SERVICE_ENTRIES = 272 if BUILD == '26C91' else 168
+ if plan['operational_overrides'] or plan['instance_bytes'] != 136 or plan['virtual_entries'] != SERVICE_ENTRIES:
+     sys.exit(f'The audited original base is not the expected 136-byte, {SERVICE_ENTRIES}-entry class without operational overrides')
+ 
+diff --git a/scripts/build-native-metal-plugin.py b/scripts/build-native-metal-plugin.py
+index f45bb2a..ea80777 100755
+--- a/scripts/build-native-metal-plugin.py
++++ b/scripts/build-native-metal-plugin.py
+@@ -54,7 +54,7 @@ DEFAULT_MESA_SRC = ROOT / '.cache/mesa-work'
+ DEFAULT_WORK = ROOT / 'build/native-metal-v2-work'
+ DEFAULT_SEED_CACHE_DIR = ROOT / 'build/native-metal-air-seed-macos27'
+ DEFAULT_IOS_SEED_CACHE_DIR = ROOT / 'build/native-metal-air-seed-ios27'
+-MACOS27_PROFILE = ROOT / 'profiles/os/macos-27.3-26C5035r/profile.toml'
++MACOS27_PROFILE = ROOT / 'profiles/os/macos-27.3.1-26C91/profile.toml'
+ EXPECTED_MESA_COMMIT = '85fda3b36405bcaea8bffc64aa4f2651dc90770d'
+ TRIPLE = 'arm64e-apple-macos27.0'
+ RUST_TRIPLE = 'arm64e-apple-darwin'
+@@ -496,7 +496,7 @@ def resolve_macos27_os_root(explicit_os_root: Path | None):
+         yield explicit_os_root
+         return
+ 
+-    expected_build = '26C5035r'
++    expected_build = '26C91'
+     expected_sha = ''
+     if MACOS27_PROFILE.is_file():
+         prof = tomllib.loads(MACOS27_PROFILE.read_text())
+diff --git a/scripts/data/ioaccelerator-base-abi-26C5035r.json b/scripts/data/ioaccelerator-base-abi-26C91.json
+similarity index 64%
+rename from scripts/data/ioaccelerator-base-abi-26C5035r.json
+rename to scripts/data/ioaccelerator-base-abi-26C91.json
+index 21e57ae..30af593 100644
+--- a/scripts/data/ioaccelerator-base-abi-26C5035r.json
++++ b/scripts/data/ioaccelerator-base-abi-26C91.json
+@@ -1,8 +1,8 @@
+ {
+-  "kernelcache_sha256": "d1003b5143ffd88439b4d45b6017f587171cfe6855660bed05370a2ea5db9fe9",
++  "kernelcache_sha256": "0c825660283362c6cfaf03a042f4d3e819d1c83d75b9d8fef980db0965157b87",
+   "collection_slide": "0x1f000000000",
+   "base_class": "IOAccelerator",
+-  "metaclass": "0xfffffe000cc22b38",
++  "metaclass": "0xfffffe000cc2ebb8",
+   "instance_bytes": 136,
+   "virtual_entries": 272,
+   "operational_overrides": [],
+@@ -15,8 +15,8 @@
+     16
+   ],
+   "protected_compatible_constructor_aliases": [
+-    "0xfffffe000aae62e0"
++    "0xfffffe000aaf0920"
+   ],
+-  "nondeleting_destructor": "0xfffffe000aae6350",
+-  "evidence": "IOGraphicsFamily IOAccelerator of d1003b5143ffd884: vtable 0xfffffe00085c9220, 272 entries with IOService's diversities. Slots 0, 1 (destructors) and 7 (getMetaClass) are its own; slot 16 is OSMetaClassBase::Dispatch(IORPC), which every kext-built class holds where the kernel's IOService vtable holds a reserved stub. Its MetaClass constructor passes size 0x88. Addresses from the collection's symbol table."
++  "nondeleting_destructor": "0xfffffe000aaf0990",
++  "evidence": "IOGraphicsFamily IOAccelerator of 0c825660283362c6: vtable 0xfffffe00085cd508, 272 entries with IOService's diversities. Slots 0, 1 (destructors) and 7 (getMetaClass) are its own; slot 16 is OSMetaClassBase::Dispatch(IORPC), which every kext-built class holds where the kernel's IOService vtable holds a reserved stub. Its MetaClass constructor passes size 0x88. Addresses from the collection's symbol table."
+ }

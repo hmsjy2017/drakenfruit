@@ -132,7 +132,7 @@ choose() {
 
   local labels; labels=$(lsblk -nro PARTLABEL "$DISK" | sed 's/\\x20/ /g' | paste -sd,)
   if [[ $labels == *"EFI,iSC,Macintosh HD,SystemOS,App,Data,Drakenfruit" ]]; then
-    mkdir -p "$MNT/disk"; mount "$(part 7)" "$MNT/disk" 2>/dev/null && { [ -f "$MNT/disk/release" ] || UNFINISHED=1; GPU_BEFORE=$(cat "$MNT/disk/gpu" 2>/dev/null || true); umount "$MNT/disk"; } || UNFINISHED=1
+    mkdir -p "$MNT/disk"; mount "$(part 7)" "$MNT/disk" 2>/dev/null && { [ -f "$MNT/disk/release" ] || UNFINISHED=1; GPU_BEFORE=$(cat "$MNT/disk/gpu" 2>/dev/null || true) BEFORE=$(cut -d' ' -f2 "$MNT/disk/release" 2>/dev/null || true); umount "$MNT/disk"; } || UNFINISHED=1
     if [ -n "$UNFINISHED" ] && [ "${MODE:-}" != clean ]; then
       bold "The previous installation on this drive was not finished"; confirm "Continue it?" || die "MODE=clean starts from the beginning"
       MODE=clean; choose_gpu; return
@@ -143,6 +143,9 @@ choose() {
       echo "  1) Update: new system and kernel; users, their files, programs and settings stay"
       echo "  2) Clean installation: erase everything"
       case $(ask "Number [1]:" 1) in 1) MODE=update ;; 2) MODE=clean ;; *) die "no such choice" ;; esac
+    fi
+    if [ "$MODE" = update ] && printf '%s\n' "${versions[@]:0:$((VERSION - 1))}" | grep -q "^$BEFORE "; then
+      bold "This drive has a newer macOS"; confirm "Apple does not support going back with the same users and settings. Continue?" || die "choose a clean installation"
     fi
   else [ "${MODE:-clean}" = clean ] || die "there is nothing to update on $DISK"; MODE=clean; fi
   choose_gpu

@@ -11,7 +11,9 @@ Built on <a href="https://github.com/UniXNU/UniXNU">UniXNU</a>, which brings mac
 | 8 cores, 15 GiB, SIP enabled | WebGL in Safari, 60 fps | Maps; Wi-Fi, Bluetooth, AirDrop |
 
 > [!IMPORTANT]
-> **New in v0.2.0: a native Metal driver for the Adreno 690.** Metal used to be translated to Vulkan. Now shaders are compiled straight to the
+> **New in v0.3.0: the final macOS 27.3.1.** Until now only the beta of 27.3 worked. To move from it, run the installer and choose *Update*.
+>
+> **Since v0.2.0: a native Metal driver for the Adreno 690.** Metal used to be translated to Vulkan. Now shaders are compiled straight to the
 > GPU's own code and its commands are written directly. It is more complete and faster: by 21 % in GravityMark, where it
 > reaches 89 % of Linux on the same board, and 3.5 times in MotionMark in Firefox ([benchmarks](docs/benchmarks.md#browsers-and-graphics)).
 > New installations get it. To switch an older one, run the installer, choose *Update* and then *Native Metal*.
@@ -27,7 +29,7 @@ connection, with 15 GB to download. For license reasons the kernel is compiled o
 
 > [!WARNING]
 > - Apple's license allows macOS only on Apple computers. Running it here is your own responsibility.
-> - This is a beta of macOS 27.3 (26C5035r), not the final 27.3 (26C62): UniXNU supports only this build so far. Do not keep your only copy of anything on it.
+> - This is an experiment, not a product. Do not keep your only copy of anything on it.
 > - Never update from System Settings. Updates are blocked; run the installer again instead.
 > - Do not sign in with your main Apple Account, [it may get blocked](docs/install.md#apple-account).
 
@@ -39,7 +41,7 @@ connection, with 15 GB to download. For license reasons the kernel is compiled o
 
 **Works**
 
-- **System**: macOS 27.3 with SIP; shutdown and restart; about 20 seconds from the Radxa logo to the desktop
+- **System**: macOS 27.3.1 (26C91), or the beta of 27.3 (26C5035r) if you choose it; SIP; shutdown and restart; about 20 seconds from the Radxa logo to the desktop
 - **CPU and memory**: all 8 cores, the fast ones first; 15 of 16 GiB
 - **Graphics**: [native Metal driver](docs/hardware.md#metal), OpenGL 4.1, WebGL, WebGPU, desktop at 60 fps, screen recording
 - **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), both with hot plug; they sleep when macOS turns the display off

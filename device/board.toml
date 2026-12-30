@@ -4,7 +4,7 @@ schema_version = 2
 name = "dragon-q8b"
 soc = "SC8280XP"
 soc_source = "sm8550"
-os_profile = "macos-27.3-26C5035r"
+os_profile = "macos-27.3.1-26C91"   # tools/build.sh writes the chosen one here
 description = "Radxa Dragon Q8B (SC8280XP, Adreno 690), macOS 27.3 through the stock UEFI"
 kit = "dragon-q8b"
 example = false
@@ -107,7 +107,7 @@ kernel_args = ["wifi-hw-csum=0", "awdl=1", "deny-exec=/usr/libexec/mobileactivat
   # Safari services live in the App cryptex: their launch constraint category is not platform
   "no-lc=1"]
 # QuartzCore IOMFBDisplay::framebuffer_pixel_format: 8-bit BGRA instead of 'RGhA', which is chosen with vmm-present.
-text_fixups = ["dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5"]
+text_fixups = ["dyld_shared_cache_arm64e.03,5e8a68c,08060037,1f2003d5"]
 
 [payload.adt]
 chip_id = "6050"
@@ -124,4 +124,8 @@ owned_memory_outside_reserved = ["0x80000000:0x860000"]   # hypervisor memory, U
 unixnu = "../UniXNU"
 
 [package.defconfig]
+"macos-27.3.1-26C91" = "dragon_q8b_macos_defconfig"
 "macos-27.3-26C5035r" = "dragon_q8b_macos_defconfig"
+
+[os_overrides."macos-27.3-26C5035r".payload]
+text_fixups = ["dyld_shared_cache_arm64e.03,5de1134,08060037,1f2003d5"]

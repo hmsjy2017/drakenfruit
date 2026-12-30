@@ -23,6 +23,7 @@ run() {
 }
 # UniXNU writes next to the board description, so it gets a copy.
 rm -rf "$WORK/device"; cp -a "$ROOT/device" "$WORK/device"; cp "$ROOT/tools/logo.py" "$ROOT/tools/make-plugin-trust.py" "$ROOT/installer/resign.py" "$WORK/"
+sed -i "s/^os_profile = .*/os_profile = \"$PROFILE\"/" "$WORK/device/board.toml"
 if [ -n "${MEMORY_SIZE:-}" ]; then   # less than 16 GB: the kernel window and the memory node end earlier
   sed -i "s/^owned_memory_size = .*/owned_memory_size = \"$MEMORY_SIZE\"/" "$WORK/device/board.toml"
   sed -i "s/reg = <0x0 0x80000000 0x3 0x80000000>;/$(printf 'reg = <0x0 0x80000000 0x%x 0x%x>;' $(((MEMORY_SIZE + 0x90000000) >> 32)) $(((MEMORY_SIZE + 0x90000000) & 0xffffffff)))/" "$WORK"/device/dts/*.dts
@@ -41,12 +42,22 @@ sources)
     zstd -dc "$WORK/sources.tar.zst" | tar x --no-same-owner -C "$WORK"; rm "$WORK/sources.tar.zst"
   fi
   checkout UniXNU "$UNIXNU_COMMIT"; checkout Ath12kWifi "$ATH12K_COMMIT"; checkout QcaBluetooth "$QCABT_COMMIT"
-  if [ ! -f "$WORK/UniXNU/.drakenfruit" ]; then git -C "$WORK/UniXNU" apply "$ROOT"/patches/*.patch; touch "$WORK/UniXNU/.drakenfruit"; fi
+  mark=$WORK/UniXNU/.drakenfruit   # the build of macOS these sources are patched for
+  [ -f "$mark" ] || { git -C "$WORK/UniXNU" apply "$ROOT"/patches/*.patch; : > "$mark"; }
+  before=$(cat "$mark")
+  if [ "$before" != "$BUILD" ]; then
+    for name in UniXNU QcaBluetooth; do
+      if [ -f "$ROOT/patches/${before:-none}/$name.patch" ]; then git -C "$WORK/$name" apply -R "$ROOT/patches/$before/$name.patch"; fi
+      if [ -f "$ROOT/patches/$BUILD/$name.patch" ]; then git -C "$WORK/$name" apply "$ROOT/patches/$BUILD/$name.patch"; fi
+    done
+    echo "$BUILD" > "$mark"
+  fi
   mkdir -p "$WORK/fw" "$WORK/fw-gpu"; while read -r sum name url; do download "$sum" "$WORK/fw/$name" "$url"; done < "$ROOT/tools/firmware.txt"
   run './unixnu defconfig --device /work/device dragon_q8b_macos_defconfig; ./unixnu fetch
     cd /work/Ath12kWifi; [ -d deps/linux/drivers/net/wireless/mediatek/mt76 ] || { bash tools/fetch-sources.sh; git -C deps/linux sparse-checkout add drivers/net/wireless/mediatek/mt76; }' ;;
 kernel)
-  run 'git -C drivers/AppleKeyStoreState checkout -q .; git -C drivers/AppleKeyStoreState apply /work/device/patches/keystore/*.patch
+  run 'cp /work/device/vendor/fileset-*-symbols.json kits/XnuPrelink/fixtures/
+    git -C drivers/AppleKeyStoreState checkout -q .; git -C drivers/AppleKeyStoreState apply /work/device/patches/keystore/*.patch
     ./unixnu defconfig --device /work/device dragon_q8b_macos_defconfig; ./unixnu tree; ./unixnu build kernel' ;;
 efi)
   run 'git -C drivers/DarwinBoot checkout -q .; git -C drivers/DarwinBoot apply /work/device/patches/efi/*.patch

@@ -1,0 +1,106 @@
+Renew /Library/Apple when the system changes.
+
+UniXNU copies /Library/Apple from the template inside the system volume once. An update of macOS keeps Data, and with it the XProtect of the
+previous version, which is not in the trust caches of the new one: "XProtect is damaged and can't be opened". So the copy is compared with the
+template at every start and made again if they differ.
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -10474,6 +10474,45 @@
+ 	return err;
+ }
+ 
++static const char mla_src_bom[] MLA_RO =
++    "/System/Library/Templates/Data/Library/Apple/System/Library/Receipts/com.apple.files.data-template.bom";
++static const char mla_dst_bom[] MLA_RO =
++    "/System/Volumes/Data/Library/Apple/System/Library/Receipts/com.apple.files.data-template.bom";
++
++/* The template carries a list of its files with their checksums: the copy is current if it has the same list. */
++static __attribute__((minsize, noinline)) bool
++mla_current(struct mla_ctx *c)
++{
++	uint8_t *buf[2] = { c->w->fbuf, (uint8_t *)c->w->names };
++	vnode_t vp[2] = { NULLVP, NULLVP };
++	size_t got[2] = { MLA_FBUF_SZ, MLA_FBUF_SZ };
++	bool same = true;
++
++	if (vnode_open(mla_src_bom, FREAD, 0, VNODE_LOOKUP_NOFOLLOW, &vp[0], c->ctx)) {
++		return true;
++	}
++	if (vnode_open(mla_dst_bom, FREAD, 0, VNODE_LOOKUP_NOFOLLOW, &vp[1], c->ctx)) {
++		same = false;
++	}
++	for (off_t off = 0; same && got[0] == MLA_FBUF_SZ; off += MLA_FBUF_SZ) {
++		for (int i = 0; i < 2; i++) {
++			mla_uio(c, off, UIO_READ, buf[i], MLA_FBUF_SZ);
++			if (VNOP_READ(vp[i], c->uio, IO_NOAUTH, c->ctx)) {
++				goto out;
++			}
++			got[i] = MLA_FBUF_SZ - (size_t)uio_resid(c->uio);
++		}
++		same = got[0] == got[1] && !memcmp(buf[0], buf[1], got[0]);
++	}
++out:
++	for (int i = 0; i < 2; i++) {
++		if (vp[i] != NULLVP) {
++			(void)vnode_close(vp[i], FREAD, c->ctx);
++		}
++	}
++	return same;
++}
++
+ static __attribute__((minsize, noinline)) void
+ native_owner_macos_materialize_library_apple(void)
+ {
+@@ -10490,11 +10529,13 @@
+ 	}
+ 	enum vtype dvt = vnode_vtype(dst);
+ 	mount_t dmnt = vnode_mount(dst);
++	bool leftover = false;
+ 	if (dvt == VDIR) {
+ 		/* Recover cleanly if a previous boot crashed right after RENAME_SWAP before unlinking Apple.copy. */
+ 		if (!mla_lkp(&c, mla_tmp, &vp)) {
+ 			enum vtype tvt = vnode_vtype(vp);
+ 			vnode_put(vp);
++			leftover = tvt != VLNK;
+ 			if (tvt == VLNK) {
+ 				struct vnode_attr sva;
+ 				if (!mla_lkp(&c, mla_src, &src)) {
+@@ -10508,11 +10549,10 @@
+ 				mla_fsync(&c, mla_lib);
+ 			}
+ 		}
+-		vnode_put(dst);
+-		return;
+ 	}
+ 	vnode_put(dst);
+-	if (dvt != VLNK || mla_lkp(&c, mla_src, &src)) {
++	src = NULLVP;
++	if ((dvt != VLNK && dvt != VDIR) || mla_lkp(&c, mla_src, &src)) {
+ 		return;
+ 	}
+ 	if (vnode_vtype(src) != VDIR || vnode_mount(src) == dmnt) {
+@@ -10532,6 +10572,9 @@
+ 	struct vnode_attr rva;
+ 	uint32_t dirs = 0;
+ 
++	if (dvt == VDIR && !leftover && mla_current(&c)) {
++		goto out;
++	}
+ 	int err = mla_getattr(&c, src, &rva, 0755);
+ 	if (!err) {
+ 		err = mla_walk(&c, true, NULL);
+@@ -10571,11 +10614,11 @@
+ 		if (rva.va_flags & SF_RESTRICTED) {
+ 			(void)mla_setattr(&c, NULLVP, mla_dst, NULL, SF_RESTRICTED);
+ 		}
+-		(void)mla_setattr(&c, NULLVP, mla_tmp, NULL, 0);
+-		(void)mla_unlink(&c, mla_tmp);
++		(void)mla_walk(&c, true, NULL);
+ 		mla_fsync(&c, mla_lib);
+ 	}
+ 	printf(mla_fmt, err, dirs);
++out:
+ 	kfree_data(c.w, sizeof(*c.w));
+ 	vnode_put(src);
+ }

@@ -21,13 +21,13 @@ toolchain)
   id=$(docker create drakenfruit-toolchain true); name=toolchain-$(uname -m).tar.zst
   docker export "$id" | zstd -T0 -15 -q -f -o "$DIR/$name"; docker rm "$id" > /dev/null; add "$name" ;;
 sources)
-  export WORK; WORK=$(mktemp -d "$DIR/sources.XXXX")
-  UPSTREAM=1 "$ROOT/tools/build.sh" sources
+  tree=$(mktemp -d "$DIR/sources.XXXX")
+  WORK=$tree UPSTREAM=1 "$ROOT/tools/build.sh" sources
   # Left out: Apple's corecrypto forbids redistribution in any form, and the license of the ADSP firmware is not clear.
   # tools/build.sh gets both from their own sites. The clones carry no copy of them in their history.
-  rm -rf "$WORK"/UniXNU/out/feeds/corecrypto-* "$WORK/fw/adsp.mbn" "$WORK/device"
-  tar c --owner=0 --group=0 -C "$WORK" UniXNU Ath12kWifi QcaBluetooth fw fw-gpu | zstd -T0 -15 --long=27 -q -f -o "$DIR/sources.tar.zst"
-  rm -rf "$WORK"; add sources.tar.zst
+  rm -rf "$tree"/UniXNU/out/feeds/corecrypto-* "$tree/fw/adsp.mbn" "$tree/device"
+  tar c --owner=0 --group=0 -C "$tree" UniXNU Ath12kWifi QcaBluetooth fw fw-gpu | zstd -T0 -15 --long=27 -q -f -o "$DIR/sources.tar.zst"
+  rm -rf "$tree"; add sources.tar.zst
   fetch "https://github.com/linux-apfs/linux-apfs-rw/archive/refs/tags/$APFS_RW.tar.gz" "$DIR/linux-apfs-rw.tar.gz"; add linux-apfs-rw.tar.gz ;;
 userland)
   tar c --owner=0 --group=0 -C "${WORK:-$ROOT/work}/userland" userland.addon native.addon userland.trust | zstd -19 -q -f -o "$DIR/userland.tar.zst"; add userland.tar.zst ;;

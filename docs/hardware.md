@@ -1,6 +1,6 @@
 # Hardware and how the port works
 
-UniXNU profile `macos-27.3-26C5035r`: arm64e, 16 KiB CPU pages. The board starts through its stock UEFI, the firmware is not changed. The
+UniXNU profile `macos-27.3-26C5035r`, and `macos-27.3.1-26C91` that `patches/26C91` makes from it: arm64e, 16 KiB CPU pages. The board starts through its stock UEFI, the firmware is not changed. The
 closest relative is the UniXNU port `ccmd16/UniXNU-yoga-slim7x`.
 
 Measured on the board in Linux (Radxa OS based on Ubuntu 26.04, kernel 7.0.11-10-qcom, EL1).
@@ -254,8 +254,9 @@ the system cannot create a key request (error -42966).
 - `bluetoothd` of macOS talks to the controller in H4 through `/dev/cu.BLTH`. The device is made by `qbt_tty.c` of
   [QcaBluetooth](https://github.com/UniXNU/QcaBluetooth), the bridge to it is `device/package/DragonBluetooth.cpp`, and the daemon
   `bluetooth/dragonbt.c` loads the MediaTek firmware over USB and passes packets.
-- `bluetoothd` expects Broadcom controllers, so QcaBluetooth patches it. The patch fits only build 26C5035r; the installer takes the file
-  from the installed system volume, patches it and signs it on the board.
+- `bluetoothd` expects Broadcom controllers, so QcaBluetooth patches it. The patch and the library it loads are made for one build,
+  so there is a set for 26C5035r and one for 26C91. The installer takes `bluetoothd` from the installed system volume, patches it and signs it
+  on the board.
 - Headset voice (SCO) uses isochronous USB transfers added by `DragonUsb.cpp`. Tested: a keyboard (LE), music and a microphone.
   The codecs are those of macOS: AAC and SBC, no aptX or LDAC.
 
@@ -271,6 +272,7 @@ the system cannot create a key request (error -42966).
 
 GPT: EFI, iSC, Macintosh HD, SystemOS, App, Data, Drakenfruit (ext4, the installer's build directory). The three system volumes are Apple's
 images, bit for bit. Without the iSC container and its volumes with the roles Preboot, xART and Hardware launchd stops at `mount-phase-1`.
-Data is filled from `/System/Library/Templates/Data`, as Apple's own installer does.
+Data is filled from `/System/Library/Templates/Data`, as Apple's own installer does. An update keeps Data, but `/Library/Apple` in it belongs
+to the system: when the template has changed, the kernel copies it anew before `launchd` starts (`library-apple-update.patch`).
 The view of Preboot has to be mounted from a folder with exactly that name (`preboot-name.patch`): LaunchServices looks programs up by path,
 and Safari's extensions crashed at every login.

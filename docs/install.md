@@ -28,7 +28,7 @@
 ## What the installer does
 
 1. Checks the board, memory, network, Secure Boot, boot order and APFS support. Nothing is changed before you confirm.
-2. Asks for the macOS version, the drive if there are several, whether to update or to install from scratch, and for the
+2. Asks for the macOS version (27.3.1, or the beta of 27.3), the drive if there are several, whether to update or to install from scratch, and for the
    [graphics driver](hardware.md#metal): the native one or Metal through Vulkan.
 3. Downloads the system volumes from Apple straight to their partitions and compiles the kernel at the same time.
 4. Creates an empty Data volume and a boot entry. The first start opens Apple's setup assistant.
@@ -50,6 +50,9 @@ The kernel therefore refuses to run `softwareupdated`. Setup Assistant still ask
 To update, run the installer again and choose *Update*. Users, files, programs and settings stay, and so does the graphics driver: a system
 from before v0.2.0 stays on Metal through Vulkan until you choose *Native Metal*. The same way leads back.
 
+After an update to a newer macOS, Setup Assistant shows a few pages again. Going back to an older macOS needs a clean installation: Apple
+does not support old systems with newer data.
+
 ## Apple Account
 
 Signing in works both in the App Store and in System Settings, with a wireless module or without one. A new account got
@@ -60,7 +63,9 @@ The board stays the same device in the account when the wireless module is added
 every clean installation got the same ones. A system installed with v0.1.9 or earlier has a random identifier and keeps it: after a clean
 installation the board appears in the account once more, and the old entry can be removed.
 
-Erasing the drive without signing out first is fine: Setup Assistant did not ask for the previous account, there is no Activation Lock.
+Erasing the drive without signing out first is fine: Setup Assistant did not ask for the previous account. That was without Find My. After the
+update to 27.3.1 Setup Assistant offered to turn it on together with Activation Lock; what the lock does to this board was not tested, so
+better leave Find My off.
 
 iCloud Drive and Notes sync both ways. iCloud Keychain does not work. iMessage and FaceTime were not tested.
 
@@ -82,3 +87,6 @@ main one. Creating a new account from the board was refused.
   the same keyboard works in USB-A, and its cable in a Mac. USB 3 drives and monitors work in USB-C.
 - **macOS does not start.** Start Linux from the stick and run the installer again; *Update* keeps your files.
 - **The APFS module does not build.** The kernel of this Linux is too new or has no headers. Take another distribution.
+- **Something else does not work**, in macOS or already in the installer. Update the BIOS as
+  [Radxa describes](https://docs.radxa.com/en/dragon/q8b/low-level-dev/spi-fw), then check its settings again. The 16 GB board was tested with
+  the BIOS of 15 October 2026 (6.0.261015); Linux shows yours with `cat /sys/class/dmi/id/bios_version`.

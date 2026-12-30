@@ -1,7 +1,8 @@
 # Benchmarks
 
 The same 16 GB Dragon Q8B, 28 December 2026: macOS 27.3 (26C5035r) with this port against Radxa OS based on Ubuntu 26.04 (kernel 7.0.11,
-Mesa 26.2.7). Browsers and graphics were measured again on 30 December. Higher is better, except for ping.
+Mesa 26.2.7). Browsers and graphics were measured again on 30 December. The final 27.3.1 (26C91) is not
+faster or slower: GravityMark 2 021, in Safari MotionMark 1 642 and Speedometer 16.0. Higher is better, except for ping.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="img/compute-dark.svg"><img src="img/compute-light.svg" alt="CPU and memory, macOS against Linux; the numbers are in the table below"></picture>
 

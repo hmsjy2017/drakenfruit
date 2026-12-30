@@ -1,5 +1,5 @@
 # Shared by tools/*.sh and install.sh: pinned versions, release files, downloads.
-PROFILE=${PROFILE:-macos-27.3-26C5035r} BUILD=${PROFILE##*-}   # see versions.txt
+PROFILE=${PROFILE:-macos-27.3.1-26C91} BUILD=${PROFILE##*-}   # see versions.txt
 REPO=wf1nder/drakenfruit
 RELEASE=${RELEASE:-$(cat "$ROOT/RELEASE")}
 UNIXNU_COMMIT=$(sed -n 's/^ARG UNIXNU_COMMIT=//p' "$ROOT/docker/Dockerfile") ATH12K_COMMIT=aa9a1b0 QCABT_COMMIT=2e10ce0
