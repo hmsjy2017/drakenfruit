@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Wi-Fi stack: mac80211/cfg80211 and the mt7921e driver from Linux on top of the Ath12kWifi shim (instead of ath12k). Prints lines "OBJ <path>".
+"""Wi-Fi stack: mac80211/cfg80211 with mt7921e and ath11k from Linux on top of the Ath12kWifi shim (instead of ath12k). Prints lines "OBJ <path>".
 Usage: build-dragon-wifi.py <Ath12kWifi> <output>. Linux sources are downloaded and verified by the module's tools/fetch-sources.sh."""
-import json, os, re, shutil, subprocess, sys
+import os, re, shutil, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 module, out = (Path(p).resolve() for p in sys.argv[1:3])
@@ -44,34 +44,66 @@ flags = ['-target', TRIPLE, '-mkernel', '-Os', '-g0', '-ffreestanding', '-fno-bu
   '-Wno-incompatible-pointer-types', '-Wno-error', '-fno-delete-null-pointer-checks', '-mgeneral-regs-only', '-momit-leaf-frame-pointer', '-std=gnu11', '-w',
   f'-fmacro-prefix-map={module}=wifi', '-DCONFIG_CFG80211=1', '-DCONFIG_MAC80211=1', '-DCONFIG_MAC80211_STA_HASH_MAX_SIZE=0', '-DCONFIG_MAC80211_RC_DEFAULT=""',
   '-nostdinc', '-isystem', module / 'shim/libc', '-isystem', subprocess.check_output(['clang', '-print-resource-dir'], text=True).strip() + '/include', '-include', 'lx_pci.h',
-  '-I', here / 'include', '-I', module / 'shim/include', '-I', module / 'include', '-I', module / 'out/pinned', '-I', module / 'src', '-I', module / 'out']
-jobs = []
-for line in (module / 'tools/sources.txt').read_text().splitlines():
-    tree, _, name = line.strip().rpartition(':')
-    if not name or line.startswith('#') or tree in ('ath12k', 'mhi', 'qmi') or re.search(r'nw_(mhi|qrtr|qrtr_mhi|pci|wifi|debug)\.c$|mhi_hook', name): continue
-    path = module / ('out' if tree == 'generated' else f'out/{tree}' if tree else '') / name
-    if 'nw_awdl_' in name: path = mt76 / path.name   # edits.py has its own copy
-    extra = {'mac80211', 'cfg80211', 'crypto'} & {tree} or ({'cfg80211'} if tree or 'nw_cfg80211_' in name or 'awdl_bridge' in name else {'mac80211'} if 'nw_fils' in name else {'crypto', 'mac80211'} if 'nw_crypto_mac' in name else set())
-    include = [i for t in sorted(extra) for i in (['-I', module / 'shim/crypto', '-I', module / 'out/crypto'] if t == 'crypto' else ['-I', module / 'out' / t])]
-    if name == 'aes-siv.c': include += ['-Daes_siv_encrypt=nw_aes_siv_encrypt', '-Daes_siv_decrypt=nw_aes_siv_decrypt']
-    jobs.append((path, (tree + '_' if tree else '') + path.stem, include))
+  '-I', module / 'shim/include', '-I', module / 'include', '-I', module / 'out/pinned', '-I', module / 'src', '-I', module / 'out']
+ath = module / 'out/ath11k'
+sh('bash', here / 'ath11k/prepare.sh', module)
+def sources(qualcomm):
+    jobs = []
+    for line in (module / 'tools/sources.txt').read_text().splitlines():
+        tree, _, name = line.strip().rpartition(':')
+        if not name or line.startswith('#') or tree == 'ath12k' or re.search(r'nw_(wifi|debug)\.c$', name): continue
+        path = module / ('out' if tree == 'generated' else f'out/{tree}' if tree else '') / name
+        if qualcomm:
+            if name in ('src/nw_pci.c', 'src/nw_control.c', 'src/nw_cfg80211_control.c'):
+                path = ath / path.name
+            if tree == 'mhi': path = module / 'out/mhi-src' / name
+            if tree == 'qmi': path = linux / 'drivers/soc/qcom' / name
+        else:
+            if tree in ('mhi', 'qmi') or re.search(r'nw_(mhi|qrtr|qrtr_mhi|pci)\.c$|mhi_hook', name): continue
+            if 'nw_awdl_' in name: path = mt76 / path.name
+        extra = {'mac80211', 'cfg80211', 'crypto'} & {tree} or ({'cfg80211'} if tree or 'nw_cfg80211_' in name or 'awdl_bridge' in name else {'mac80211'} if 'nw_fils' in name else {'crypto', 'mac80211'} if 'nw_crypto_mac' in name else set())
+        include = [i for t in sorted(extra) for i in (['-I', module / 'shim/crypto', '-I', module / 'out/crypto'] if t == 'crypto' else ['-I', module / 'out' / t])]
+        if name == 'aes-siv.c': include += ['-Daes_siv_encrypt=nw_aes_siv_encrypt', '-Daes_siv_decrypt=nw_aes_siv_decrypt']
+        jobs.append((path, (tree + '_' if tree else '') + path.stem, include))
+    return jobs
+
+jobs = sources(False)
 for name in ('mmio util dma mac80211 eeprom tx agg-rx mcu scan channel mt76_connac_mcu mt76_connac_mac mt76_connac3_mac mt792x_core mt792x_mac mt792x_dma '
              'mt7921/mac mt7921/mcu mt7921/main mt7921/init mt7921/pci mt7921/pci_mac mt7921/pci_mcu').split():
     jobs.append((mt76 / f'{name}.c', 'mt76_' + name.replace('/', '_'), ['-I', mt76]))
 jobs += [(f, 'dragon_' + f.stem, ['-I', mt76]) for f in sorted(here.glob('*.c'))]
 
-def build(job):
-    path, name, include = job
-    r = subprocess.run([str(x) for x in ['clang', '-c', *include, *flags, path, '-o', out / f'{name}.raw.o']], capture_output=True, text=True)
-    return r.stderr
-with ThreadPoolExecutor(os.cpu_count()) as pool: errors = [e for e in pool.map(build, jobs) if e]
-if errors: sys.exit('\n'.join(errors))
+def compile_stack(jobs, prefix, include_dir):
+    # Both stacks have their own mac80211, shim state and work queues.
+    dest = out / prefix
+    dest.mkdir(exist_ok=True)
+    stack_flags = ['-I', include_dir, *flags]
+    objects = [dest / f'{name}.raw.o' for _, name, _ in jobs]
+    if len(objects) != len(set(objects)): raise SystemExit(f'{prefix}: duplicate object name')
+    def build(job):
+        path, name, include = job
+        cmd = ['clang', '-c', *include, *stack_flags, path, '-o', dest / f'{name}.raw.o']
+        subprocess.run(cmd, check=True)
+    with ThreadPoolExecutor(os.cpu_count()) as pool:
+        list(pool.map(build, jobs))
+    def symbols(flag):
+        lines = subprocess.check_output(['llvm-nm', '-g', flag, *objects], text=True).splitlines()
+        return {line.split()[-1] for line in lines if line and not line.endswith(':')}
+    defined = symbols('--defined-only')
+    (dest / 'undefined.txt').write_text('\n'.join(sorted(symbols('--undefined-only') - defined)) + '\n')
+    mapping = dest / 'rename.txt'
+    mapping.write_text(''.join(f'{n} _{prefix}{n}\n' for n in sorted(defined)))
+    for obj in objects:
+        target = dest / (prefix + '_' + obj.name.replace('.raw.o', '.o'))
+        subprocess.run(['llvm-objcopy', f'--redefine-syms={mapping}', obj, target], check=True)
+        print('OBJ', target)
 
-# Module names (sock_release, ...) are common in a kernel: everything except nw_* gets the prefix nwk_.
-names = lambda flag: {l.split()[-1] for l in subprocess.check_output(['llvm-nm', '-g', flag, *(out / f'{n}.raw.o' for _, n, _ in jobs)], text=True, stderr=subprocess.DEVNULL).splitlines() if l and not l.endswith(':')}
-defined = names('--defined-only')
-(out / 'undefined.txt').write_text('\n'.join(sorted(names('--undefined-only') - defined)) + '\n')
-(out / 'rename.txt').write_text(''.join(f'{n} _nwk{n}\n' for n in sorted(defined) if not re.match(r'_nw_(wifi|awdl_diag)', n)))
-for _, name, _ in jobs:
-    subprocess.run(['llvm-objcopy', f'--redefine-syms={out / "rename.txt"}', out / f'{name}.raw.o', out / f'{name}.o'], check=True)
-    print('OBJ', out / f'{name}.o')
+compile_stack(jobs, 'mt76', here / 'include')
+jobs = sources(True)
+jobs.append((here / 'ath11k/dragon.c', 'dragon11', []))
+for name in ('core hal hal_tx hal_rx wmi mac reg htc qmi dp dp_tx dp_rx debug ce peer dbring hw pcic fw p2p mhi pci').split():
+    jobs.append((ath / f'{name}.c', 'ath11k_' + name, ['-include', ath / 'q8b.h', '-I', ath]))
+compile_stack(jobs, 'ath11k', module / 'out/mhi-src')
+dispatch = out / 'dragon_wifi_dispatch.o'
+subprocess.run(['clang', '-c', *flags, here / 'dispatch/dispatch.c', '-o', dispatch], check=True)
+print('OBJ', dispatch)

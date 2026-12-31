@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// Wi-Fi: MediaTek MT7922 (AMD RZ616) in the M.2 E-key slot, PCIe 4. The driver and mac80211 come from Linux (device/wifi), this file supports them:
+// Wi-Fi: MT7922 or WCN6855 hw2.1 in the M.2 E-key slot, PCIe 4. The driver and mac80211 come from Linux (device/wifi), this file supports them:
 // registers, DMA memory, interrupt, firmware files, work thread.
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IODeviceTreeSupport.h>
@@ -9,6 +9,7 @@
 #include <libkern/OSAtomic.h>
 #include "DragonPcie.h"
 #include "nw_abi.h"
+#include "../wifi/dispatch/dispatch.h"
 #include "nw_control_endpoint.h"
 #include <sys/kern_control.h>
 #include <sys/kpi_mbuf.h>
@@ -33,7 +34,8 @@ namespace {
 constexpr uint32_t kMsi = 141 + 32;
 constexpr uint64_t kBus = 0xc0000000;                      // the module has 32 address bits: the port window translates these addresses to our buffer
 constexpr uint32_t kMsiAddress = 0xbfff0000;               // the port turns a write here into an interrupt; outside the DMA window
-constexpr size_t kPool = 32 << 20, kBlocks = 16384;
+bool gQualcomm;
+unsigned gBlockLimit, gPoolBytes;
 DragonPcie gPcie{0x1c00000, 0x30000000, 0x6b000};
 Mmio gBar;
 uint8_t *gMemory;
@@ -53,7 +55,7 @@ void *dmaAlloc(size_t bytes, uint64_t *bus)
     if (b.used || b.size < before + bytes) continue;
     const uint32_t after = b.size - before - uint32_t(bytes);
     const unsigned extra = (before != 0) + (after != 0);
-    if (gCount + extra > kBlocks) break;
+    if (gCount + extra > gBlockLimit) break;
     memmove(&gBlocks[i + extra], &gBlocks[i], (gCount - i) * sizeof(Block));
     gCount += extra;
     if (before) gBlocks[i++] = {b.at, before, false};
@@ -85,7 +87,7 @@ void dmaFree(size_t, void *address, uint64_t)
 uint64_t dmaMap(void *address, size_t, int)
 {
   const size_t at = static_cast<uint8_t *>(address) - gMemory;
-  return at < kPool ? kBus + at : 0;
+  return at < gPoolBytes ? kBus + at : 0;
 }
 
 void *heapAlloc(size_t bytes)
@@ -125,17 +127,20 @@ void halt() { IOLog("DragonWifi: stopped\n"); for (;;) IOSleep(1000000); }
 
 int firmware(const char *name, const uint8_t **data, size_t *size)
 {
-  char path[96];
+  char path[128];
+  const bool ath = !strncmp(name, "ath11k/", 7);
   void *file = nullptr;
   uint64_t bytes = 0;
   for (const char *p = name; *p; ++p) if (*p == '/') name = p + 1;
-  snprintf(path, sizeof path, "/private/var/ngpu/fw/%s", name);
+  snprintf(path, sizeof path, ath ? "/private/var/ngpu/fw/q8b11/%s" : "/private/var/ngpu/fw/%s", name);
   if (sheng_fw_open(path, &file, &bytes)) return -1;
+  if (!bytes || bytes > (16u << 20)) { sheng_fw_close(file); return -1; }
   auto *copy = static_cast<uint8_t *>(IOMallocData(bytes));   // read once, stays until power-off
   const int error = copy ? sheng_fw_read(file, 0, copy, bytes) : -1;
   sheng_fw_close(file);
+  if (error) { if (copy) IOFreeData(copy, bytes); return -1; }
   *data = copy; *size = bytes;
-  return error;
+  return 0;
 }
 
 int configRead(int at, int size, uint32_t *value)
@@ -199,28 +204,66 @@ bool prepare()
 {
   if (!gPcie.attach()) { IOLog("DragonWifi: port is empty\n"); return false; }
   const uint32_t id = gPcie.config.r(0);
-  if (id != 0x061614c3 && id != 0x792214c3) { IOLog("DragonWifi: unknown module %08x\n", id); return false; }
-  IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::withOptions(IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), kPool, 65536);
-  gBlocks = static_cast<Block *>(IOMallocData(kBlocks * sizeof(Block)));
-  if (!memory || memory->prepare() != kIOReturnSuccess || !gBlocks || !gBar.map(gPcie.kMemory, 0x100000)) { IOLog("DragonWifi: no memory\n"); return false; }
-  gMemory = static_cast<uint8_t *>(memory->getBytesNoCopy());
-  gBlocks[0] = {0, kPool, false};
-  gCount = 1;
+  const uint32_t subsystem = gPcie.config.r(0x2c);
+  const int radio = dragon_wifi_select(id, subsystem);
+  if (radio == DRAGON_WIFI_UNKNOWN) { IOLog("DragonWifi: unknown module %08x/%08x\n", id, subsystem); return false; }
+  gQualcomm = radio == DRAGON_WIFI_NFA765;
+  const uint32_t msi = gPcie.capability(5);
+  if (!msi || msi > 0xf0) { IOLog("DragonWifi: invalid MSI capability\n"); return false; }
+  uint64_t bar = gPcie.kMemory;
+  if (gQualcomm) {
+    const uint32_t cap = gPcie.config.r(msi);
+    if (!gPcie.capability(0x10) || ((cap >> 17) & 7) > 5) return false;
+    bar = (bar + 0x1fffffull) & ~0x1fffffull;
+    if (bar + 0x200000 > gPcie.kMemory + gPcie.kMemoryBytes) return false;
+  }
+  gPoolBytes = gQualcomm ? 96 << 20 : 32 << 20;
+  gBlockLimit = gQualcomm ? 32768 : 16384;
+  if (gQualcomm) {
+    gPcie.config.update(0x04, 6, 0);
+    gPcie.config.w(0x10, uint32_t(bar));
+    gPcie.config.w(0x14, 0);
+    if ((gPcie.config.r(0x10) & ~15u) != bar || gPcie.config.r(0x14)) {
+      IOLog("DragonWifi: BAR readback %08x:%08x expected %llx\n", gPcie.config.r(0x14), gPcie.config.r(0x10), bar);
+      return false;
+    }
+  } else {
+    gPcie.config.w(0x10, uint32_t(gPcie.kMemory) | 0xc);
+    gPcie.config.w(0x14, 0);
+  }
+  IOBufferMemoryDescriptor *memory = IOBufferMemoryDescriptor::withOptions(IOOptionBits(kIODirectionInOut) | IOOptionBits(kIOMemoryPhysicallyContiguous), gPoolBytes, 65536);
+  if (!memory) { IOLog("DragonWifi: no DMA memory\n"); return false; }
+  if (memory->prepare() != kIOReturnSuccess) { memory->release(); return false; }
   const uint64_t physical = memory->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
+  gMemory = static_cast<uint8_t *>(memory->getBytesNoCopy());
+  gBlocks = static_cast<Block *>(IOMallocData(gBlockLimit * sizeof(Block)));
+  if (!physical || !gMemory || !gBlocks || !gBar.map(bar, gQualcomm ? 0x200000 : 0x100000)) {
+    if (gBlocks) IOFreeData(gBlocks, gBlockLimit * sizeof(Block));
+    gBlocks = nullptr;
+    gMemory = nullptr;
+    memory->complete();
+    memory->release();
+    IOLog("DragonWifi: DMA or BAR setup failed\n");
+    return false;
+  }
+  gBlocks[0] = {0, gPoolBytes, false};
+  gCount = 1;
   const Mmio inbound{gPcie.atu.base + 0x100};
-  inbound.w(0x08, uint32_t(kBus)); inbound.w(0x0c, 0); inbound.w(0x10, uint32_t(kBus + kPool - 1));
+  inbound.w(0x08, uint32_t(kBus)); inbound.w(0x0c, 0); inbound.w(0x10, uint32_t(kBus + gPoolBytes - 1));
   inbound.w(0x14, uint32_t(physical)); inbound.w(0x18, uint32_t(physical >> 32));
   inbound.w(0x00, 0); inbound.w(0x04, 1u << 31);
-  gPcie.config.w(0x10, uint32_t(gPcie.kMemory) | 0xc);
-  gPcie.config.w(0x14, 0);
   gPcie.dbi.w(0x820, kMsiAddress); gPcie.dbi.w(0x824, 0); gPcie.dbi.w(0x82c, 0); gPcie.dbi.w(0x830, ~0u); gPcie.dbi.w(0x828, ~0u);
-  const uint32_t msi = gPcie.capability(5);
-  gPcie.config.w(msi + 4, kMsiAddress); gPcie.config.w(msi + 8, 0); gPcie.config.w(msi + 12, 0);
-  gPcie.config.update(msi, 0x7 << 20, 1 << 16);
+  if (gQualcomm) {
+    // nw_pci programs the message address and vector count during probe.
+    gPcie.config.update(msi, 1u << 16, 0);
+  } else {
+    gPcie.config.w(msi + 4, kMsiAddress); gPcie.config.w(msi + 8, 0); gPcie.config.w(msi + 12, 0);
+    gPcie.config.update(msi, 0x7 << 20, 1 << 16);
+  }
   gPcie.config.update(0x04, 0, 0x406);
   gInterrupts = armcpu_spi_attach(kMsi, false, interrupt, nullptr, nullptr, nullptr) == kIOReturnSuccess;
   IOLog("DragonWifi: %08x/%08x, memory %llx, window %x, MSI %08x, interrupt %d\n", id, gPcie.config.r(0x2c), physical, inbound.r(4), gPcie.config.r(msi), gInterrupts);
-  return true;
+  return !gQualcomm || gInterrupts;
 }
 
 void work(void *, wait_result_t)
@@ -233,9 +276,22 @@ void work(void *, wait_result_t)
   const uint8_t *data;
   size_t size;
   if (prepare()) {
-    while (firmware("WIFI_RAM_CODE_MT7922_1.bin", &data, &size)) IOSleep(500);   // the Data volume is mounted later
+    // The USB daemon only handles MT7922. Do not leave bluetoothd waiting for it.
+    if (gQualcomm) dragon_bluetooth_absent();
+    unsigned tries = 0;
+    const char *first = gQualcomm ? "ath11k/WCN6855/hw2.1/amss.bin" : "WIFI_RAM_CODE_MT7922_1.bin";
+    while (firmware(first, &data, &size)) {
+      if (gQualcomm && ++tries == 120) { IOLog("DragonWifi: missing q8b11 firmware\n"); thread_terminate(current_thread()); return; }
+      IOSleep(500);
+    }
     IOFreeData(const_cast<uint8_t *>(data), size);
-    board.bar = reinterpret_cast<void *>(gBar.base); board.bar_len = 0x100000; board.irq_base = 1;
+    board.bar = reinterpret_cast<void *>(gBar.base); board.bar_len = gQualcomm ? 0x200000 : 0x100000; board.irq_base = 1;
+    if (gQualcomm) {
+      board.device_id = 0x1103; board.msi_cap = gPcie.capability(5);
+      board.msi_target = [](uint32_t *lo, uint32_t *hi, uint32_t *data) -> int {
+        *lo = kMsiAddress; *hi = 0; *data = 0; return 0;
+      };
+    }
     board.cfg_read = configRead; board.cfg_write = configWrite;
     nw_wifi_set_platform(&platform);
     nw_wifi_irq_mode(gInterrupts);
@@ -243,7 +299,8 @@ void work(void *, wait_result_t)
     else if (!nw_wifi_start(&platform, &board)) for (uint64_t slice = nowMs();;) {
       if (!nw_wifi_step()) { if (const unsigned ms = nw_wifi_wait_ms(1000)) rest(ms); slice = nowMs(); }
       else if (nowMs() - slice > 4) { thread_yield_to_preemption(); slice = nowMs(); }
-      if (!published && nw_wifi_stats.stage >= 4) {
+      if (!published && dragon_wifi_stage() >= 4) {
+        IOLog("DragonWifi: publishing wireless interface\n");
         published = true;
         sheng_ethernet_probe();
         thread_t thread = nullptr;
@@ -251,9 +308,11 @@ void work(void *, wait_result_t)
           uint8_t address[6];
           if (dragon_wifi_address(address)) {
             sheng_wifi_net_start(address);
-            uint8_t awdl[6];
-            for (unsigned i = 0; i < 60 && !sheng_ethernet_awdl_mac(awdl); ++i) IOSleep(500);   // awdl0 appears on a separate thread
-            sheng_wifi_awdl_start(address);
+            if (!gQualcomm) {   // Only MT7922 has a tested AWDL path.
+              uint8_t awdl[6];
+              for (unsigned i = 0; i < 60 && !sheng_ethernet_awdl_mac(awdl); ++i) IOSleep(500);   // awdl0 appears on a separate thread
+              sheng_wifi_awdl_start(address);
+            }
           }
           thread_terminate(current_thread());
         }, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
@@ -266,6 +325,7 @@ void work(void *, wait_result_t)
 
 extern "C" {
 // What the board has to provide for ShengEthernet.cpp and WifiNet.cpp (vendor/sheng/wifi).
+bool dragon_wifi_supports_awdl(void) { return !gQualcomm; }
 bool dragon_wifi_address(uint8_t address[6]) { nw_wifi_status status; nw_wifi_status_get(&status); memcpy(address, status.mac, 6); return address[0] | address[1] | address[2]; }
 void sheng_wifi_wake(void) { wake(); }
 int sheng_wifi_file(const char *name, const uint8_t **data, size_t *size) { return firmware(name, data, size); }

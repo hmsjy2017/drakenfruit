@@ -132,6 +132,7 @@ static_assert(sizeof(sheng_apple80211req_wire) == 40 &&
 namespace {
 
 // Dragon Q8B: address stored in the module itself (DragonWifi.cpp, known after the firmware starts).
+extern "C" bool dragon_wifi_supports_awdl(void);
 extern "C" bool dragon_wifi_address(uint8_t m[6]);
 bool radioAddress(uint8_t m[6]) {return dragon_wifi_address(m);}
 
@@ -670,7 +671,7 @@ void worker(void *, wait_result_t)
         IOLog("ShengEthernet: not started (%d)\n", sheng_ethernet_state);
     } else {
         unsigned awdl = 0;
-        if (PE_parse_boot_argn("awdl", &awdl, sizeof awdl) && awdl == 1) {
+        if (dragon_wifi_supports_awdl() && PE_parse_boot_argn("awdl", &awdl, sizeof awdl) && awdl == 1) {
             ShengEthernet *awdlCtrl = OSTypeAlloc(ShengEthernet);
             bool awdlAttached = false;
             if (awdlCtrl) awdlCtrl->isAwdl = true;

@@ -1,0 +1,107 @@
+--- a/nw_pci.c
++++ b/nw_pci.c
+@@ -33,15 +33,28 @@
+   (void)flags; unsigned int n = max < 32 ? max : 32; if (n < min) return -ENOSPC;
+   u32 lo, hi, data;
+   if (nw_board->msi_target(&lo, &hi, &data)) return -ENOSPC;
+-  for (unsigned int i = 0; i < n; i++) { g_msi[i].msg.address_lo = lo; g_msi[i].msg.address_hi = hi; g_msi[i].msg.data = data + i; g_msi[i].pci.msi_attrib.is_64 = 1; }
+   /* program the endpoint's MSI capability: target address, base data, number of vectors enabled, enable */
+   int mme = 0; while ((1u << mme) < n) mme++;
+   u32 ctl; nw_board->cfg_read(nw_board->msi_cap, 4, &ctl);
+   int is64 = (ctl >> 23) & 1;
++  if (mme > ((ctl >> 17) & 7) || (!is64 && hi)) return -ENOSPC;
++  for (unsigned int i = 0; i < n; i++) { g_msi[i].msg.address_lo = lo; g_msi[i].msg.address_hi = hi; g_msi[i].msg.data = data + i; g_msi[i].pci.msi_attrib.is_64 = is64; }
++
+   nw_board->cfg_write(nw_board->msi_cap + 4, 4, lo);
+-  if (is64) { nw_board->cfg_write(nw_board->msi_cap + 8, 4, hi); nw_board->cfg_write(nw_board->msi_cap + 12, 4, data); }
+-  else nw_board->cfg_write(nw_board->msi_cap + 8, 4, data);
++  if (is64) { nw_board->cfg_write(nw_board->msi_cap + 8, 4, hi); nw_board->cfg_write(nw_board->msi_cap + 12, 2, data); }
++  else nw_board->cfg_write(nw_board->msi_cap + 8, 2, data);
+   ctl = (ctl & 0xff8fffffu) | ((u32)mme << 20) | (1u << 16);
++  /* Initialize per-vector masking before enabling MSI. */
++  if (ctl & (1u << 24)) {
++    unsigned int offset = nw_board->msi_cap + (is64 ? 16 : 12);
++    if (offset > 0xfc) return -ENOSPC;
++    u32 mask = n == 32 ? 0u : (~0u << n);
++    nw_board->cfg_write(offset, 4, mask);
++    u32 active_mask = 0;
++    nw_board->cfg_read(offset, 4, &active_mask);
++    lx_log(5, "ath11k: MSI vectors=%u mask=%08x", n, active_mask);
++    if (active_mask & ~mask) return -EIO;
++  }
+   nw_board->cfg_write(nw_board->msi_cap, 4, ctl);
+   d->nvec = n; d->msi_enabled = 1; d->irq = nw_board->irq_base; return n; }
+ void pci_free_irq_vectors(struct pci_dev *d) { d->nvec = 0; d->msi_enabled = 0; }
+--- a/nw_control.c
++++ b/nw_control.c
+@@ -187,7 +187,15 @@
+   lx_shared_spin_lock(&control_lock); int pending = rx_head != NULL || (tx_head && (tx_ready || !client || tx_head->session != client->session));
+   lx_shared_spin_unlock(&control_lock); return pending;
+ }
+-void nw_wifi_control_poll(void) { if (nw_wifi_control_pending()) queue_work(system_wq, &control_work); }
++/* Only nw_wifi_step may dispatch socket requests. A nested pump during
++ * dev_close or a firmware wait must not tear down an ancestor callback. */
++void nw_wifi_control_poll(void) {
++  static bool busy;
++  if (busy || lx_dispatching() || !nw_wifi_control_pending()) return;
++  busy = true;
++  control_run(&control_work);
++  busy = false;
++}
+ void nw_wifi_control_stats_get(struct nw_control_stats *out) {
+   lx_shared_spin_lock(&control_lock); *out = stats; out->active_session = client ? client->session : 0; lx_shared_spin_unlock(&control_lock);
+ }
+--- a/nw_cfg80211_control.c
++++ b/nw_cfg80211_control.c
+@@ -15,6 +15,9 @@
+ static struct work_struct ready_work;
+ static bool sa_query_registered;
+ static bool radio_enabled = true;
++/* An idle survey does not create a peer. Reset once after an MLME attempt,
++ * not again for the following JOIN on an already clean interface. */
++static bool q8b_peer_attempt;
+ struct bss_snapshot { struct bss_snapshot *next; size_t length; u8 bytes[]; };
+ static struct bss_snapshot *snapshot;
+
+@@ -386,6 +389,9 @@
+   int result = radio_enabled ? dev_open(primary, NULL) : 0;
+   if (!result) {
+     wiphy_lock(&rdev->wiphy);
++    if (request->header.operation == NW_CONTROL_AUTHENTICATE ||
++        request->header.operation == NW_CONTROL_ASSOCIATE)
++      q8b_peer_attempt = true;
+     result = request_locked(rdev, request, reply);
+     wiphy_unlock(&rdev->wiphy);
+   } else result = common_error(result);
+@@ -410,7 +416,21 @@
+   if (!owner || !primary) return -ENOTCONN;
+   if (!radio_enabled) return -ERFKILL;
+   if (observer.before_begin_attempt) observer.before_begin_attempt();
+-  rtnl_lock(); dev_close(primary); netif_carrier_off(primary); generation++; snapshot_free(); rtnl_unlock();
++  const u64 started = lx_now_ms();
++  rtnl_lock();
++  struct wireless_dev *wdev = primary->ieee80211_ptr;
++  struct cfg80211_registered_device *rdev = wiphy_to_rdev(wdev->wiphy);
++  wiphy_lock(wdev->wiphy);
++  bool idle = !q8b_peer_attempt && !wdev->connected && !rdev->scan_req &&
++              !rdev->scan_msg && netif_running(primary);
++  wiphy_unlock(wdev->wiphy);
++  if (idle) {
++    generation++; snapshot_free(); rtnl_unlock();
++    lx_log(6, "q8b11: reuse idle station");
++    return 0;
++  }
++  dev_close(primary); netif_carrier_off(primary); generation++; snapshot_free(); rtnl_unlock();
++  lx_log(6, "q8b11: close took %u ms", (unsigned)(lx_now_ms() - started));
+   /* Drain deferred mac80211/ath12k teardown work and RCU callbacks before
+    * reopening the interface so band switches match a clean power cycle. */
+   lx_pump();
+@@ -419,6 +439,8 @@
+   if (!owner || !primary) { rtnl_unlock(); return -ENOTCONN; }
+   if (!radio_enabled) { rtnl_unlock(); return -ERFKILL; }
+   int result = dev_open(primary, NULL); rtnl_unlock();
++  if (!result) q8b_peer_attempt = false;
++  lx_log(6, "q8b11: reset took %u ms, result %d", (unsigned)(lx_now_ms() - started), result);
+   return result;
+ }
+ int nw_cfg80211_set_power(int enabled) {
