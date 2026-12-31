@@ -1,8 +1,8 @@
 # Benchmarks
 
 The same 16 GB Dragon Q8B, 28 December 2026: macOS 27.3 (26C5035r) with this port against Radxa OS based on Ubuntu 26.04 (kernel 7.0.11,
-Mesa 26.2.7). Browsers and graphics were measured again on 30 December. The final 27.3.1 (26C91) is not
-faster or slower: GravityMark 2 021, in Safari MotionMark 1 642 and Speedometer 16.0. Higher is better, except for ping.
+Mesa 26.2.7). Browsers and graphics were measured again on 30 and 31 December, the last
+time in the final 27.3.1 (26C91). Higher is better, except for ping.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="img/compute-dark.svg"><img src="img/compute-light.svg" alt="CPU and memory, macOS against Linux; the numbers are in the table below"></picture>
 
@@ -17,29 +17,29 @@ faster or slower: GravityMark 2 021, in Safari MotionMark 1 642 and Speedometer 
 
 ## Browsers and graphics
 
-30 December 2026, 1920x1080, Metal with the [native driver](hardware.md#native) that is the default since v0.2.0, [through
-Vulkan](hardware.md#through-vulkan) as in the releases before it, and Mesa in Linux. The GPU ran at 690 MHz in both systems.
+1920x1080 over HDMI, Metal with the [native driver](hardware.md#native) that is the default since v0.2.0 (31 December 2026, macOS 27.3.1, v0.3.2),
+[through Vulkan](hardware.md#through-vulkan) as in the releases before it, and Mesa in Linux (both 30 December, the beta of 27.3). The GPU ran at 690 MHz in both systems.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="img/graphics-dark.svg"><img src="img/graphics-light.svg" alt="Graphics: native Metal, Metal through Vulkan and Linux; the numbers are in the table below"></picture>
 
 | Test | macOS, native Metal | macOS, Metal through Vulkan | Linux |
 |---|---|---|---|
-| GravityMark 1.89, 200 000 asteroids | 2 038 (12.2 fps) | 1 688 (10.1 fps) | 2 298 (13.8 fps) |
+| GravityMark 1.89, 200 000 asteroids | 2 037 (12.2 fps) | 1 688 (10.1 fps) | 2 298 (13.8 fps) |
 | MotionMark 1.3.1, Firefox 162.0.2, 60 fps | 814 | 230 | 1 093 |
-| MotionMark 1.3.1, Safari, 60 fps | 1 667 | 1 437 | no Safari |
-| Speedometer 3.1, Firefox 162.0.2 | 16.4 | 14.7 | 15.8 |
-| Speedometer 3.1, Safari | 15.1 | 15.1 | no Safari |
-| JetStream 2.2, Firefox 162.0.2 | 150 | 154 | 168 |
-| JetStream 2.2, Safari | 192 | 190 | no Safari |
+| MotionMark 1.3.1, Safari, 60 fps | 1 690 | 1 437 | no Safari |
+| Speedometer 3.1, Firefox 162.0.2 | 16.2 | 14.7 | 15.8 |
+| Speedometer 3.1, Safari | 16.0 | 15.1 | no Safari |
+| JetStream 2.2, Firefox 162.0.2 | 153 | 154 | 168 |
+| JetStream 2.2, Safari | 191 | 190 | no Safari |
 
 - GravityMark, and MotionMark and Speedometer in Safari, are the second of two runs: the first one compiles shaders. The others ran once.
-  MotionMark gives its own error: 6.7 % in Firefox with the native driver, 15 % in Linux, 2-6 % in the rest.
-- The native driver ran on a clean installation of v0.2.0, Vulkan on the older one that was on the board before it.
+  MotionMark gives its own error: 7-8 % with the native driver, 15 % in Linux, 2-6 % through Vulkan.
+- Vulkan ran on an older installation than the native driver.
 - GravityMark uses Metal in macOS and Vulkan in Linux, where it ran without a desktop. Firefox ran in GNOME on Wayland.
 - Firefox draws through OpenGL in macOS, and Apple's part of it makes a new Metal buffer for almost every draw. Through Vulkan that was very
-  slow. The native driver is ahead of Linux in Leaves (989 against 823) and still far behind in Canvas Lines (5 085 against 18 437) and
-  Images (101 against 221).
-- In Safari the native driver is twice as fast in Canvas Arcs (6 197 against 2 948). Design is slightly slower: 288 against 304.
+  slow. The native driver is ahead of Linux in Leaves (1 007 against 823) and still far behind in Canvas Lines (4 716 against 18 437) and
+  Images (105 against 221).
+- In Safari the native driver is twice as fast in Canvas Arcs (6 253 against 2 948). Design is slightly slower: 280 against 304.
 - Speedometer and JetStream measure mostly the CPU.
 
 ## Disk

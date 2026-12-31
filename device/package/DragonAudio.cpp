@@ -19,6 +19,7 @@ extern "C" bool dragon_codec_start(IOReturn (*command)(const uint32_t *words, ui
 extern "C" unsigned dragon_codec_jack(void);
 extern "C" unsigned dragon_codec_button(void);
 extern "C" unsigned dragon_dp_speed(unsigned connector);
+extern "C" volatile uint32_t dragon_monitors;
 
 namespace {
 constexpr uint32_t kDone = 0x2001005, kMapped = 0x2001001, kWrite = 0x400100a, kWritten = 0x5001004, kRead = 0x400100b, kFilled = 0x5001005, kState = 0x1001021, kStateReply = 0x2001007, kSet = 0x2001002;
@@ -81,7 +82,7 @@ struct Output {
   uint32_t address = 0, handle = 0, users = 0;
   DragonAudio *service = nullptr;
   uint32_t stream = 0x4004, port = 0x4014;                 // the graph on the side of memory and of the connector
-  uint32_t submitted = 0, completed = 0;
+  uint32_t submitted = 0, completed = 0, away = 0;
   uint64_t due = 0, rate = 0;                                      // expected time of the next completion and period length, 24.8 ticks
 } gOutputs[] = {{"HDMI", 0xae9a000, 2, 0x90}, {"DisplayPort", 0xae90000, 0, 0x5c}, {"Headphones", 0, 0, 0}, {"Headset Microphone", 0, 0, 0}};
 bool input(const Output &o) { return &o == gOutputs + DRAGON_AUDIO_MICROPHONE; }
@@ -359,9 +360,12 @@ static void startAudio(void *, wait_result_t)
         follow(o);
         if (o.registers && o.users && live(o) && (!(o.dp[0x600 / 4] & 1) || o.dp[0x610 / 4] != recovery(o))) { closeGraph(o); openGraph(o); }   // the monitor was reconnected during playback
         IOLockUnlock(gCommand);
-        // Monitors stay in the list when they are off, like before sleep; the jack does not.
-        if (o.service && !o.registers && o.shared->present != live(o)) { o.shared->present = live(o); o.service->messageClients(iokit_vendor_specific_msg(1)); }
-        if (o.service || !live(o)) continue;
+        // A monitor leaves the list a few seconds after it is unplugged: it also goes away for a moment when it wakes up or changes the mode.
+        const bool here = o.registers ? dragon_monitors >> (&o - gOutputs) & 1 : live(o);
+        o.away = here ? 0 : o.away + 1;
+        const uint32_t present = here || (o.registers && o.away < 5);
+        if (o.service && o.shared->present != present) { o.shared->present = present; o.service->messageClients(iokit_vendor_specific_msg(1)); }
+        if (o.service || !here || !live(o)) continue;
         auto *service = OSTypeAlloc(DragonAudio);
         if (!service || !service->init()) continue;
         service->output = &o;

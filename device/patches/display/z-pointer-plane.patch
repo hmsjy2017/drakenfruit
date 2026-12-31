@@ -4,11 +4,10 @@ takes many passes. The boot argument pointer-plane=0 brings that back.
 
 --- a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
 +++ b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
-@@ -572,4 +572,11 @@
+@@ -572,4 +572,10 @@
  static int screenConsole(PE_Video *video) {if(!gScreenVideo.v_baseAddr)return PE_current_console(video);*video=gScreenVideo;return 0;}
  #define PE_current_console screenConsole
-+// DragonDisplay.cpp: the pointer in a plane of its own. Pixels, bytes per row, x, y, width and height there and on the screen; no pixels hide it.
-+extern "C" void dragon_pointer(const uint8_t *pixels,uint32_t stride,const uint32_t from[4],const uint32_t to[4]);
++extern "C" void dragon_pointer(const OriginalLegacySwapRequest *request);   // DragonDisplay.cpp: layer 1 in a plane of its own
 +static bool pointerPlane() {
 +    static int on=-1;
 +    if(on<0){unsigned v=1;PE_parse_boot_argn("pointer-plane",&v,sizeof(v));on=v!=0;}
@@ -16,14 +15,14 @@ takes many passes. The boot argument pointer-plane=0 brings that back.
 +}
  #endif
  static const NativeDpuBackendOps *gDpuBackendOps=nullptr;
-@@ -1235,5 +1242,5 @@
+@@ -1235,5 +1241,5 @@
                  gopSurfaceFence=true;
              }
 -            publishOneLayer();removeProperty("IOMFBDisableFlip");return;
 +            publishOneLayer();if(!pointerPlane())removeProperty("IOMFBDisableFlip");return;
          }
          IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x8f000);
-@@ -2557,9 +2564,10 @@
+@@ -2557,9 +2563,10 @@
      void publishOneLayer() {
          OSDictionary *layers=OSDictionary::withCapacity(1);
 -        OSNumber *count=OSNumber::withNumber(1ULL,32);
@@ -36,7 +35,7 @@ takes many passes. The boot argument pointer-plane=0 brings that back.
 +        else removeProperty("CursorPlane");
  #endif
      }
-@@ -2959,4 +2967,43 @@
+@@ -2959,4 +2966,29 @@
          return true;
      }
 +    // Layer 1 is the pointer. A frame is never refused because of it: one that cannot be shown is hidden.
@@ -61,26 +60,12 @@ takes many passes. The boot argument pointer-plane=0 brings that back.
 +    }
 +    void showPointer(const OriginalLegacySwapRequest *request) {
 +        if(!pointerPlane() || !(layersUpdated(request)&2))return;
-+        OSObject *surface=pointerSurface(request);
-+        pointerShown=surface;
-+        IOMemoryDescriptor *memory=surface?native_legacy_surface_descriptor(surface):nullptr;
-+        if(!memory){dragon_pointer(nullptr,0,nullptr,nullptr);return;}
-+        auto bytes=reinterpret_cast<const unsigned char *>(request);
-+        uint32_t from[4],to[4];memcpy(from,bytes+kRequestRect0+16,sizeof(from));memcpy(to,bytes+kRequestRect1+16,sizeof(to));
-+        const uint32_t format=native_legacy_surface_format(surface),planes=native_legacy_surface_planes(surface);
-+        const uint64_t stride=native_legacy_surface_stride(surface);
-+        const bool known=nativeBgra(format,planes) && native_legacy_rect_in_bounds(from,native_legacy_surface_width(surface),native_legacy_surface_height(surface)) &&
-+            native_legacy_surface_bounds_bpp(from[0]+from[2],from[1]+from[3],4,stride,native_legacy_surface_allocation(surface),memory->getLength());
-+        IOMemoryMap *map=known?memory->map(kIOMapAnywhere|kIOMapReadOnly|kIOMapCopybackCache):nullptr;
-+        if(map)flush_dcache64((addr64_t)map->getVirtualAddress(),(unsigned)map->getLength(),false);
-+        dragon_pointer(map?reinterpret_cast<const uint8_t *>(map->getVirtualAddress()):nullptr,uint32_t(stride),from,to);
-+        static unsigned refused;
-+        if(!map && from[2] && refused++<8)IOLog("NativeLegacyDisplay: pointer not shown: format %x, planes %u, %ux%u at %u,%u\n",format,planes,from[2],from[3],from[0],from[1]);
-+        OSSafeReleaseNULL(map);
++        pointerShown=pointerSurface(request);
++        dragon_pointer(request);
 +    }
      void kickOnce() {
          unsigned enabled=1;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
-@@ -2974,4 +3021,9 @@
+@@ -2974,4 +3006,9 @@
          if(presentNotDue(request))return;
          if(ml && kickOnceMultiLayer(request))return;
 +        if(pointerPlane() && !(layersUpdated(request)&1)) {   // the desktop stays: no copy, no waiting for what is being drawn
@@ -90,13 +75,13 @@ takes many passes. The boot argument pointer-plane=0 brings that back.
 +        }
          // This bounded first-frame transfer preserves the original queue's
          // resource ownership. Separately gated retirement follows the copy;
-@@ -3278,4 +3330,5 @@
+@@ -3278,4 +3315,5 @@
          // Only after the real copy and store barrier: select the actual pending head and let the unchanged family release it and wake
          // waiters. This reports memory scanout completion, not a panel vblank or hardware fence.
 +        showPointer(request);
          if(!retireSwap(request,force,confirmedTime)) {
              if(!retirementEnabled(force))return;
-@@ -3670,11 +3723,15 @@
+@@ -3670,11 +3708,15 @@
          auto bytes=reinterpret_cast<const unsigned char *>(request);
          auto word=[&](unsigned offset){uint32_t value=0;memcpy(&value,bytes+offset,4);return value;};
 +        const uint32_t judged=pointerPlane()?~2u:~0u;   // showPointer() looks at layer 1 itself
@@ -113,7 +98,7 @@ takes many passes. The boot argument pointer-plane=0 brings that back.
 +               native_legacy_single_layer_state(word(kRequestMasks)&judged,word(kRequestMasks+4)&judged,word(kRequestMasks+8))) {
                  reason=3;
                  uint32_t srcRect[4]={},dstRect[4]={};
-@@ -3707,11 +3764,13 @@
+@@ -3707,11 +3749,13 @@
              }
          }
 +        if(still){reason=0;accepted=true;}
@@ -128,7 +113,7 @@ takes many passes. The boot argument pointer-plane=0 brings that back.
 +               word(kRequestDims)==width && word(kRequestDims+4)==height && native_legacy_blank_state(word(kRequestMasks)&judged,word(kRequestMasks+4)&judged,word(kRequestMasks+8))) {
                  reason=5;accepted=true;
              }
-@@ -3722,5 +3781,5 @@
+@@ -3722,5 +3766,5 @@
  #endif
              if(reason==5){gPanelBlanked=true;__atomic_store_n(&native_legacy_panel_off,1u,__ATOMIC_RELEASE);}
 -            else if(reason==0){const bool wasBlanked=gPanelBlanked;gPanelBlanked=false;__atomic_store_n(&native_legacy_panel_off,0u,__ATOMIC_RELEASE);if(wasBlanked && &sheng_display_standby_notify)sheng_display_standby_notify(false);}

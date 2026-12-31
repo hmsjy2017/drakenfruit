@@ -1,0 +1,78 @@
+Frames of HDMI without copying (boot argument hdmi-direct=1, see Direct in DragonDisplay.cpp) together with the pointer in a plane of its
+own: the pointer goes out with the frame it came with, a frame with nothing but the pointer does not take the place of the next one, and a
+new mode starts from the memory of the screen. A frame that waits for its time is not forgotten when the last client of the vsync leaves.
+
+--- a/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
++++ b/drivers/GopFramebuffer/NativeLegacyDisplay.cpp
+@@ -1255,5 +1255,5 @@
+             if(addedFence)loop->removeEventSource(fenceTimer);
+             OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);
+-            publishOneLayer();removeProperty("IOMFBDisableFlip");return;
++            publishOneLayer();if(!pointerPlane())removeProperty("IOMFBDisableFlip");return;
+         }
+         mdp=reinterpret_cast<volatile uint32_t *>(mdpMap->getVirtualAddress());
+@@ -1282,5 +1282,5 @@
+             OSSafeReleaseNULL(mdpMap);OSSafeReleaseNULL(latchTimer);OSSafeReleaseNULL(fenceTimer);
+             mdp=nullptr;
+-            publishOneLayer();removeProperty("IOMFBDisableFlip");return;
++            publishOneLayer();if(!pointerPlane())removeProperty("IOMFBDisableFlip");return;
+         }
+         directPagesCap=pagesCap;
+@@ -1306,8 +1306,8 @@
+                 if(lock)IOSimpleLockFree(lock);
+                 if(state)IOFree(state,sizeof(MultiLayerState));
+-                publishOneLayer();removeProperty("IOMFBDisableFlip");
++                publishOneLayer();if(!pointerPlane())removeProperty("IOMFBDisableFlip");
+             }
+         } else {
+-            publishOneLayer();removeProperty("IOMFBDisableFlip");
++            publishOneLayer();if(!pointerPlane())removeProperty("IOMFBDisableFlip");
+         }
+         unsigned sfMode=1;PE_parse_boot_argn("gop-surface-fence",&sfMode,sizeof(sfMode));
+@@ -2030,4 +2030,5 @@
+         clearStaged();
+         native_legacy_swap_stage(1);
++        showPointer(request);
+         flip(directSlots[slot].iova,stride,&directSlots[slot]);directBoot=false;
+         native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
+@@ -2070,4 +2071,5 @@
+         if(!next || !isValidated(next))return;
+         if(presentNotDue(next))return;
++        if(pointerPlane() && !(layersUpdated(next)&1))return;   // kickOnce() shows it after the latch
+         OSObject *surface=nullptr;
+         memcpy(&surface,reinterpret_cast<const unsigned char *>(next)+kRequestSurfaces,sizeof(surface));
+@@ -2287,4 +2289,11 @@
+             if(snapshotPin.deferRetireIfNeeded(request,confirmedTime,prevShown,shownSlot,wouldReturn))return;
+         }
++        // The family puts a frame with an earlier time, usually just the pointer, before the one on its way to the screen.
++        const OriginalLegacySwapRequest *queued=pendingSwapRequest();
++        while(queued && queued!=request)queued=queuedAfter(queued);
++        for(const OriginalLegacySwapRequest *before;queued && (before=pendingSwapRequest()) && before!=request;) {
++            if(!(layersUpdated(request)&2))showPointer(before);
++            if(!retireSwap(before,true,confirmedTime))break;
++        }
+         if(!retireSwap(request,true,confirmedTime)) {
+             removeValidated(request);
+@@ -2365,5 +2374,9 @@
+         vsyncArmed=false;
+         if(!vsyncTimer)return;
+-        if(!vsyncWanted()){native_legacy_vsync_observed(2,vsyncHz);return;}
++        if(!vsyncWanted()) {
++            native_legacy_vsync_observed(2,vsyncHz);
++            if(timedKickDeferred){timedKickDeferred=false;kickSwapQueue();}   // no later tick will show it
++            return;
++        }
+         const uint64_t now=mach_absolute_time();
+         native_legacy_vsync_notify(this,now,mach_continuous_time(),vsyncInterval);
+@@ -3121,4 +3134,5 @@
+                 native_legacy_swap_stage(1);
+                 if(&sheng_display_standby_wait_awake)sheng_display_standby_wait_awake();
++                showPointer(request);
+                 flip(directSlots[slot].iova,uint32_t(sourceStride),&directSlots[slot]);directBoot=false;
+                 native_legacy_direct[0]=native_legacy_direct[0]+1;countFormat(5);
+@@ -4044,4 +4058,5 @@
+         OSSafeReleaseNULL(bootMapping);bootMapping=mapping;gScreenVideo=video;
+         installBootDimensions((uint32_t)video.v_width,(uint32_t)video.v_height);
++        directBoot=true;shownSlot=-1;   // DragonDisplay.cpp shows the memory of the new screen
+         vsyncHz=native_legacy_refresh_hz();nanoseconds_to_absolutetime(1000000000ull/vsyncHz,&vsyncInterval);
+         native_legacy_set_refresh_properties(this);

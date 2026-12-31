@@ -65,7 +65,7 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   that keeps running on a slow core to a fast one that became idle.
 - USB (DWC3) and network: rings are in normal memory, snooping is on; ASPM L1 on port 3A is off.
 - Shut Down and Restart in the Apple menu work (PSCI `SYSTEM_OFF` and `SYSTEM_RESET`): the board then takes 0 W and starts with a short
-  press of the button.
+  press of the button. With a USB-C monitor it was seen to start again by itself after Shut Down; the reason is not known yet.
 - System updates are blocked: the kernel does not run any program named `softwareupdated` (`deny-by-name.patch`, `deny-exec` in
   `device/board.toml`). An update would replace the system volume with one that this kernel does not match.
   `SoftwareUpdateNotificationManager` is blocked too: it announced a finished update after every start.
@@ -86,6 +86,10 @@ the system cannot create a key request (error -42966).
   tracing, mesh shaders, Metal 4, imageblocks, vertex amplification, variable rasterization rate, sparse textures, visible function
   tables, programmable sample positions, alpha to coverage, raster order groups, HDR photos, drawing to RGB9E5, vertex strides over 4095
   bytes, and rounding in 16-bit formats, depth included.
+- A compute group with a barrier has to fit into the register file as a whole. With 32x32 threads that leaves 8 registers per thread, and
+  what does not fit goes to memory, 100 times slower. The blur of Core Animation was such a case: a thread now writes its own pixel out and
+  needs no barrier. Safari with moving content under 6 / 12 / 20 layers of blur, 1440p: 14 / 23 / 23 ms of compute per frame before, 3 / 4 / 4 ms
+  after; 50 / 34 / 24 frames per second before, 55 / 54 / 55 after. 84 pictures of these shaders match an M1.
 - UBWC, the color compression of Adreno, is off for depth, for 8-bit formats and for textures that a shader writes: Adreno 690 loses the
   picture there. Core Animation writes such textures without the usual usage flag, but marks them with bit 0x10000.
 - Things that hang the GPU: early Z with late writes when there is no depth test, gathering from an empty buffer descriptor, and a shader
@@ -119,16 +123,22 @@ the system cannot create a key request (error -42966).
 
 ## Display
 
-- The CPU copies WindowServer frames into the UEFI framebuffer (0.6 ms for 1920x1080). To avoid tearing the copy starts at vertical
-  blanking: the INTF block of display controller MDSS0 gives the scan line (`dragon_vblank`, `device/patches/display/vblank.patch`).
+- Both displays show the surfaces of WindowServer without copying (HDMI: `Direct` in `DragonDisplay.cpp`,
+  `device/patches/display/zz-hdmi-direct.patch`). The boot argument `hdmi-direct=0` returns the old way for HDMI, where the CPU copies each
+  frame into the UEFI framebuffer (0.6 ms for 1920x1080), starting at vertical blanking to avoid tearing: the INTF block of display controller
+  MDSS0 gives the scan line (`dragon_vblank`, `device/patches/display/vblank.patch`). At 1440p with a moving page `kernel_task` takes 2 % of a
+  core instead of 23 %, the frame rate is the same.
+- HDMI without a monitor stays connected for macOS, so that there is always a screen, but not next to a USB-C display: windows and the login
+  form would be out of sight (`screenPlug`). Tested without a USB-C monitor: its frames were sent to HDMI instead.
 - WindowServer counts the next frame from the reported display time, so that time is tied to the scanout. With the end of the copy
   reported instead it was 52 frames per second, not 60.
-- The HDMI pointer is a hardware plane, DMA 2 (`dragon_pointer`, `device/patches/display/z-pointer-plane.patch`). Before v0.3.1 each movement
+- The HDMI pointer is a hardware plane, DMA 2 (`pointer` in `DragonDisplay.cpp`, `device/patches/display/z-pointer-plane.patch`). Before v0.3.1 each movement
   of the mouse made WindowServer draw the desktop again, so the pointer was as slow as the frame. With a page that takes three refreshes per
   frame (20 layers of blur, 1440p) it moved 19 times a second, now 58-60. The enlarged pointer (shake to find) is still drawn by WindowServer.
   UEFI shows 1080p through one layer mixer, and 1440p goes through two: the pointer has to be set up in each. The boot argument
   `pointer-plane=0` in `EFI/UniXNU/unixnu.toml` returns the old way. Tested with the capture device at 1080p and 1440p, 60 Hz, on 27.3.1, also after sleep.
-  Not tested: real monitors, 75 Hz, and the beta of 27.3, for which it was only built. The USB-C display has no such plane.
+  Not tested: real monitors, 75 Hz, and the beta of 27.3, for which it was only built. The USB-C display has the
+  same in DMA 3, tested at 1440p through a USB-C to HDMI adapter.
 - UEFI chooses the first HDMI mode. After that `DragonDisplay.cpp` watches HPD, reads the EDID of the new monitor, trains the link again and
   gives macOS the new list of modes (`device/patches/display/modes.patch`).
 - UEFI leaves the DP link register `+0x50` at 1, which buffers the stream parameters: the new ones read back, but the old mode stays on the
@@ -140,7 +150,8 @@ the system cannot create a key request (error -42966).
 - When macOS turns the display off (`native_legacy_panel_off`), the driver tells the monitors to sleep over AUX and stops the links: a black
   picture would keep the backlight on. The picture is back a second after a key. The power of the HDMI converter stays: GPIO 159 is the common 5 V
   of the board, and the fan stops with it. Not tested: a real HDMI monitor, only a KVM.
-- A smaller size chosen in System Settings is scaled by macOS, the monitor keeps its native mode.
+- For most of the smaller sizes in System Settings macOS gives a smaller surface and the driver scales it, the monitor keeps its native mode:
+  the CPU does it for HDMI, whose planes cannot scale, and the planes themselves for USB-C.
 - Tested with a capture device whose EDID was switched between 1080p and 1440p, with sound playing and after sleep. Not tested: real monitors
   swapped by hand, a start without a monitor, and a USB-C monitor since this change.
 
@@ -148,7 +159,16 @@ the system cannot create a key request (error -42966).
 
 - If a monitor is connected at power-on, UEFI brings up DisplayPort by itself (MDSS0 DP0, INTF 0) and scales its buffer to it with two
   planes (VIG 0 and 1, CTL 0). `DragonDisplay.cpp` switches these planes to WindowServer surfaces through its own SMMU table (stream
-  0x1000, mask 0x402), without copying or scaling.
+  0x1000, mask 0x402), without copying. They scale a smaller surface (`show`, registers as in `dpu_hw_setup_scaler3` of Linux, bilinear).
+  Each plane scales its half alone, so one column in the middle is slightly softer.
+- macOS gets all modes of the EDID that have a detailed timing. A mode that cannot be scaled from the native one trains the link again
+  (`switchMode`).
+- IOMobileFramebuffer puts a frame with only the pointer in front of the frame that is already on the screen. `finish()` completes both,
+  otherwise the old frame was shown again and moving windows got 3-4 frames per second. A frame waits for the GPU jobs that write its own
+  surfaces, not for all of them.
+- Tested through a USB-C to HDMI adapter with a capture device, 60 Hz: 1440p, 1280x1440 as a real mode, scaled sizes from 800x600 to 2048x1152, display off,
+  sleep, restart. A window dragged at 1440p and at scaled 1080p moves 57-60 times a second; the pointer 60, sometimes 51-52 with Safari open, the reason is not known. At 50 Hz
+  the link trains and the timing is right, but the capture device shows no signal. Not tested: refresh rates above 60 Hz.
 - Hot plug is reported by the ADSP firmware: channel `PMIC_RTR_ADSP_APPS`, owner 0x800c. It opens the channel only once, so the client
   registers before the firmware starts. Starting the ADSP renegotiates USB-C and the UEFI link is lost; the kernel brings it back in a
   couple of seconds.
@@ -183,6 +203,8 @@ the system cannot create a key request (error -42966).
   50 ms and reports the end of the press, because a plug going out begins like one. The daemon `audio/dragonkeys.c` turns it into a media key
   of a virtual HID device: play, voice, volume up and down.
 - Tested with one headset, plugged and unplugged by hand. Not tested: headphones without a microphone.
+- A monitor is in the list of sound outputs while it is plugged in (`dragon_monitors`), also when the display is off. It leaves the list after
+  five seconds, because it goes away for a moment when it wakes up. Tested on HDMI with a capture device, not on USB-C.
 - The CoreAudio plug-in (`audio/`) writes straight into the ring; timestamps come from the 10 ms periods the DSP has completed.
 
 ## GPU frequency and power
@@ -221,7 +243,7 @@ the system cannot create a key request (error -42966).
   keyboard stays silent. All USB devices are found anew, so a drive that is in use is disconnected.
 - macOS also falls asleep by itself a minute after it turns the display off; `sudo pmset -a sleep 0` prevents that.
 - Tested: 5 cycles in a row, then Ethernet, Wi-Fi scanning, Bluetooth, sound, the headset microphone, the NVMe drive and Metal.
-  Not tested: a USB-C monitor.
+  With a USB-C monitor: once, through an adapter.
 
 ## Wi-Fi
 

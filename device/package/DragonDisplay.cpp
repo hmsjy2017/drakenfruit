@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: BSD-2-Clause-Patent
-// The modes of the HDMI monitor (its frames are copied by NativeLegacyDisplay.cpp), see the end of the file, and the
+// The HDMI monitor (its frames come from NativeLegacyDisplay.cpp), see the end of the file, and the
 // second display: DisplayPort on a USB-C port, pipeline CTL 0, VIG 0 and 1, LM 0 and 1, INTF 0 or 4 (by port). If a monitor is connected at power-on, it is
 // brought up by UEFI, and here it is only switched to WindowServer surfaces without copying. Hot plug and unplug are reported by
 // the ADSP firmware (channel PMIC_RTR_ADSP_APPS), the link is brought up by DragonDp.cpp, the pipeline by startPipe().
-// The pointer on HDMI is a plane of its own, dragon_pointer(): moving it does not make WindowServer draw the desktop again.
+// The pointer is a plane of its own on both, pointer(): moving it does not make WindowServer draw the desktop again.
 // The display class comes from ShengExternalDisplay.cpp (UniXNU-sheng, 82b9ecf): one mode, no UBWC and no resolution change.
 #include "DragonDp.h"
+#include "NativeDpuBackend.h"
 #include "NativeLegacyRequest.h"
 #include "OriginalLegacyFramebufferABI.h"
 #include "ShengAdsp.h"
@@ -42,24 +43,30 @@ OSObject *native_legacy_ioav_timing(const void *data, uint32_t standardType, uin
 void native_legacy_ioav_timing_colors(OSObject *timing, OSArray *colors);
 OSObject *native_legacy_ioav_color(uint32_t standardType, uint32_t depth, uint32_t encoding, uint32_t range, uint32_t eotf, uint32_t colorimetry,
                                    bool, const OSDictionary *, const OSDictionary *, const OSDictionary *, const OSSet *);
-bool native_adreno_fences_detail(uint32_t *submitted, uint32_t *retired, uint32_t *detail);
-extern volatile uint32_t native_legacy_panel_off;           // macOS turned the display off
+struct NativeAdrenoSurfaceFenceInfo { uint32_t submitted, retired, done[2], target[2], epoch, state, flags; };   // NativeAdrenoSubmit.h; flags 1: a job may write anything
+bool native_adreno_surface_fence(uint64_t first, uint64_t middle, uint64_t last, NativeAdrenoSurfaceFenceInfo *info);
+extern volatile uint32_t native_legacy_panel_off;           // macOS turned the HDMI display off
 }
 IOReturn dragonDisplaySendAsyncResult(io_user_reference_t *reference, IOReturn result, io_user_reference_t *args, UInt32 count, IOOptionBits options)
     __asm("__ZN12IOUserClient28sendAsyncResult64WithOptionsEPyiS0_jj");
 
 namespace {
 constexpr uint32_t kColor = 200;                            // number of the only color mode
-constexpr unsigned kSlots = 4, kSlotPages = 16384;         // surfaces up to 64 MiB at addresses 1-2 GiB, two slots more for HDMI: screen and pointer
+constexpr unsigned kSlots = 4, kSlotPages = 16384;         // surfaces up to 64 MiB at addresses 1-2 GiB, then the screen of HDMI, two pointers and 4 surfaces of HDMI
+constexpr unsigned kPointerSlot = kSlots + 1, kHdmiSlot = kSlots + 3, kAllSlots = kHdmiSlot + 4;
 constexpr uint32_t kIova = 0x40000000;
 
 volatile uint32_t *gDpu;                                   // 0xae01000
 uint64_t *gTable, *gPages;                                 // levels 1 and 2 in one 16 KiB page, level 3
 uint64_t gTablePhysical;
 struct Mode { uint32_t width, height, total, lines, hsync, hback, vsync, vback, hz; uint64_t interval; } gMode = {1920, 1080, 2200, 1125, 44, 236, 5, 40, 60, 400000};
-uint32_t gTiming = 2000;                                   // number of the only timing, new for every mode
+uint32_t gTiming = 2000;                                   // number of the first timing; new for every monitor: macOS remembers modes by them
+unsigned gNow;                                             // the timing in use
 ShengDpEdidInfo gInfo;
 uint32_t gSerial;
+bool gPlugged = true;                                      // macOS is told that HDMI has a monitor
+volatile bool gBlank;                                      // macOS turned the USB-C display off
+bool screenOff() { return gPlugged ? native_legacy_panel_off : gBlank; }   // HDMI without a monitor is blanked too
 
 volatile uint32_t *map(uint64_t physical, uint32_t bytes)
 {
@@ -70,9 +77,10 @@ volatile uint32_t *map(uint64_t physical, uint32_t bytes)
 }
 unsigned gInterface;                                       // INTF 0 or 4: USB-C port 0 or 1
 // A pipeline draws the screen as two halves.
-const struct Pipe { uint32_t planes, mixers, merge, control, layers[2][2], pingpong, planeBit, fetch, mixerBits, mergeBit; }
-  kSecond = {0x4000, 0x44000, 0x4e004, 0x15000, {{0, 0x1000005}, {4, 0x1000028}}, 0, 0, 16, 3 << 6, 1},              // VIG 0, 1, LM 0, 1, CTL 0
-  kMain = {0x24000, 0x48000, 0x50004, 0x19000, {{0x10, 0x1140000}, {0x24, 0x1a00000}}, 4, 11, 0, 1 << 10 | 1 << 20, 4};   // DMA 0, 1, LM 4, 5, CTL 4
+const struct Pipe { uint32_t planes, mixers, merge, control, layers[2][2], pingpong, planeBit, fetch, mixerBits, mergeBit;
+  struct { uint32_t plane, layer, shift, fetch, planeBit; } pointer; }
+  kSecond = {0x4000, 0x44000, 0x4e004, 0x15000, {{0, 0x1000005}, {4, 0x1000028}}, 0, 0, 16, 3 << 6, 1, {0x2a000, 0x70, 4, 3, 25}},              // VIG 0, 1, LM 0, 1, CTL 0, DMA 3
+  kMain = {0x24000, 0x48000, 0x50004, 0x19000, {{0x10, 0x1140000}, {0x24, 0x1a00000}}, 4, 11, 0, 1 << 10 | 1 << 20, 4, {0x28000, 0x80, 0, 2, 24}};   // DMA 0, 1, LM 4, 5, CTL 4, DMA 2
 volatile uint32_t &timer(unsigned interface, uint32_t at) { return gDpu[(0x34000 + interface * 0x1000 + at) / 4]; }
 volatile uint32_t &timing0(uint32_t at) { return timer(gInterface, at); }
 void clean(const void *data, size_t bytes)
@@ -110,20 +118,109 @@ uint32_t mapSlot(unsigned slot, IOMemoryDescriptor *memory)
   return dragon_smmu_stream(0, gTablePhysical) ? kIova + slot * kSlotPages * 4096 : 0;   // flush of the TLB
 }
 
-// The UEFI pipeline scales 1920x1080 with two planes, half a screen each; here they show the surface pixel for pixel.
-void show(const Pipe &pipe, uint32_t width, uint32_t height, uint32_t address, uint32_t stride)
+// The part of the screen for a picture of this size, in its middle: a lower resolution, chosen in the settings, comes as a smaller surface.
+struct Place { uint32_t x, y, width, height; };
+// Two planes, each with half of the picture.
+void show(const Pipe &pipe, uint32_t width, uint32_t height, uint32_t address, uint32_t stride, const Place &to)
 {
-  const uint32_t half = width / 2, size = height << 16 | half;
-  for (unsigned i = 0; i < 2; ++i) {
+  const uint32_t planes = &pipe == &kMain && !gDpu[(pipe.control + pipe.layers[1][0]) / 4] ? 1 : 2;   // the firmware shows narrow modes of HDMI whole
+  const uint32_t half = width / planes, size = height << 16 | half;
+  for (unsigned i = 0; i < planes; ++i) {
     volatile uint32_t *plane = gDpu + (pipe.planes + i * 0x2000) / 4;
     plane[0] = size; plane[8 / 4] = i * half;
     for (uint32_t at = 0x108; at <= 0x128; at += 0x10) plane[at / 4] = size;
-    if (&pipe == &kSecond) plane[0xa04 / 4] = 0;           // no scaling; the planes of HDMI cannot scale
+    if (&pipe == &kSecond) {                               // the planes of HDMI cannot scale
+      const uint32_t across = to.width / 2, out = to.height << 16 | across;
+      volatile uint32_t *scaler = plane + 0xa00 / 4;
+      plane[0xc / 4] = out; plane[0x10 / 4] = to.y << 16 | (to.x + i * across);
+      for (uint32_t at = 0x90; at <= 0x9c; at += 4) scaler[at / 4] = 0;   // initial phases
+      for (uint32_t at = 0; at <= 8; at += 8) {            // both groups of colors
+        scaler[(0x10 + at) / 4] = uint32_t((uint64_t(half) << 21) / across);
+        scaler[(0x14 + at) / 4] = uint32_t((uint64_t(height) << 21) / to.height);
+        scaler[(0x40 + at / 2) / 4] = size;
+      }
+      scaler[0x20 / 4] = 0x2040204; scaler[0x48 / 4] = out;
+      scaler[4 / 4] = out == size ? 0 : 1u << 31 | 1 << 29 | 3 << 16 | 1 << 14 | 1 << 10 | 1;   // bilinear, alpha too, as in Linux
+    }
     plane[0x30 / 4] = 0x237ff;
     plane[0x14 / 4] = address; plane[0x24 / 4] = stride;
   }
   __asm__ volatile("dsb sy" ::: "memory");
-  gDpu[(pipe.control + 0x18) / 4] = 3 << pipe.planeBit;    // CTL_FLUSH: both planes, from the next blanking
+  volatile uint32_t &flush = gDpu[(pipe.control + 0x18) / 4];
+  flush = flush | ((1 << planes) - 1) << pipe.planeBit;    // CTL_FLUSH, from the next blanking; the pointer may be waiting for it too
+  __asm__ volatile("dsb sy" ::: "memory");
+}
+
+bool pointerPlane()                                        // boot argument pointer-plane=0: WindowServer draws the pointer into the desktop
+{
+  uint32_t on = 1;
+  PE_parse_boot_argn("pointer-plane", &on, sizeof on);
+  return on;
+}
+uint32_t layersUpdated(const OriginalLegacySwapRequest *request)
+{
+  uint32_t mask;
+  memcpy(&mask, reinterpret_cast<const uint8_t *>(request) + kRequestMasks, 4);
+  return mask;
+}
+// The pointer, layer 1 of a frame, in a plane of its own above the desktop (both mixers take their part of a plane, as in Linux). It is
+// copied, so the surface may be released at once.
+void pointer(const Pipe &pipe, unsigned interface, const OriginalLegacySwapRequest *request)
+{
+  constexpr uint32_t kSide = 1024, kBytes = kSide * kSide * 4;
+  static struct { IOBufferMemoryDescriptor *memory; uint32_t address, turn; } both[2];
+  auto &own = both[&pipe == &kSecond];
+  if (!gDpu || !(timer(interface, 0) & 1)) return;         // no picture, startPipe() starts without a pointer
+  volatile uint32_t *plane = gDpu + pipe.pointer.plane / 4, *desktop = gDpu + pipe.planes / 4, *mixers = gDpu + pipe.mixers / 4, *control = gDpu + pipe.control / 4;
+  if (!own.memory && (own.memory = IOBufferMemoryDescriptor::withOptions(kIODirectionInOut, 2 * kBytes, 16384)) && own.memory->prepare() == kIOReturnSuccess)
+    own.address = mapSlot(kPointerSlot + (&pipe == &kSecond), own.memory);
+  const uint8_t *bytes = reinterpret_cast<const uint8_t *>(request);
+  OSObject *surface;
+  uint32_t from[4], to[4];
+  memcpy(&surface, bytes + kRequestSurfaces + 8, sizeof surface);
+  memcpy(from, bytes + kRequestRect0 + 16, sizeof from);
+  memcpy(to, bytes + kRequestRect1 + 16, sizeof to);
+  IOMemoryDescriptor *memory = surface && surface->metaCast("IOSurface") ? native_legacy_surface_descriptor(surface) : nullptr;
+  const uint64_t stride = memory ? native_legacy_surface_stride(surface) : 0;
+  const uint32_t format = memory ? native_legacy_surface_format(surface) : 0, planes = memory ? native_legacy_surface_planes(surface) : 0;
+  const bool known = memory && own.address && ((format == 0x42475241 && !planes) || (format == 0x26424741 && planes <= 1)) &&   // BGRA, &BGA
+    native_legacy_rect_in_bounds(from, native_legacy_surface_width(surface), native_legacy_surface_height(surface)) &&
+    native_legacy_surface_bounds_bpp(from[0] + from[2], from[1] + from[3], 4, stride, native_legacy_surface_allocation(surface), memory->getLength()) &&
+    to[2] && to[3] && to[2] <= kSide && to[3] <= kSide;
+  IOMemoryMap *map = known ? memory->map(kIOMapAnywhere | kIOMapReadOnly | kIOMapCopybackCache) : nullptr;
+  static unsigned refused;
+  if (memory && !map && from[2] && refused++ < 8) IOLog("DragonDisplay: pointer not shown: format %x, planes %u, %ux%u at %u,%u\n", format, planes, from[2], from[3], from[0], from[1]);
+  const uint32_t halves = control[pipe.layers[1][0] / 4] ? 2 : 1;   // the firmware shows narrow modes of HDMI through one mixer
+  int32_t left = 0, top = 0, right = 0, bottom = 0;        // the part that is on the screen
+  if (map) {
+    left = IOMax(int32_t(to[0]), 0); right = IOMin(int32_t(to[0] + to[2]), int32_t((mixers[1] & 0xffff) * halves));
+    top = IOMax(int32_t(to[1]), 0); bottom = IOMin(int32_t(to[1] + to[3]), int32_t(mixers[1] >> 16));
+  }
+  const bool on = right > left && bottom > top;
+  if (on) {
+    const uint8_t *pixels = reinterpret_cast<const uint8_t *>(map->getVirtualAddress());
+    flush_dcache64(addr64_t(pixels), unsigned(map->getLength()), false);
+    const uint32_t width = right - left, height = bottom - top, size = height << 16 | width;
+    own.turn ^= 1;                                         // the other half of the memory is on the screen
+    auto *out = static_cast<uint32_t *>(own.memory->getBytesNoCopy()) + own.turn * kSide * kSide;
+    for (uint32_t y = 0; y < height; ++y) {
+      const uint8_t *row = pixels + uint64_t(from[1] + (top - int32_t(to[1]) + y) * from[3] / to[3]) * stride;
+      for (uint32_t x = 0; x < width; ++x) memcpy(out + x, row + (from[0] + (left - int32_t(to[0]) + x) * from[2] / to[2]) * 4, 4);
+      clean(out, width * 4);
+      out += kSide;
+    }
+    for (uint32_t at = 0x44; at <= 0x78; at += 4) plane[at / 4] = desktop[at / 4];   // the firmware has not set it up
+    for (uint32_t at = 0x100; at <= 0x120; at += 0x10) { plane[at / 4] = 0; plane[at / 4 + 1] = 0; plane[at / 4 + 2] = size; }
+    plane[0] = size; plane[0xc / 4] = size; plane[8 / 4] = 0; plane[0x10 / 4] = uint32_t(top) << 16 | uint32_t(left);
+    plane[0x14 / 4] = own.address + own.turn * kBytes; plane[0x24 / 4] = kSide * 4;
+    plane[0x30 / 4] = 0x237ff; plane[0x34 / 4] = 0x3020001; plane[0x38 / 4] = 0x80000000;
+    for (uint32_t i = 0; i < halves; ++i) { mixers[(i * 0x1000 + 0x80) / 4] = 0x600; mixers[(i * 0x1000 + 0x84) / 4] = 0xff0000; }   // premultiplied alpha
+  }
+  OSSafeReleaseNULL(map);
+  for (uint32_t i = 0; i < halves; ++i) control[pipe.pointer.layer / 4 + i] = on ? 6 << pipe.pointer.shift : 0;   // the desktop is 5
+  control[0xfc / 4] = ((1u << halves) - 1) << pipe.fetch | uint32_t(on) << pipe.pointer.fetch;
+  __asm__ volatile("dsb sy" ::: "memory");
+  control[0x18 / 4] = control[0x18 / 4] | 1u << pipe.pointer.planeBit | 1 << 17 | (halves == 2 ? pipe.mixerBits : pipe.mixerBits & -pipe.mixerBits);   // from the next blanking
   __asm__ volatile("dsb sy" ::: "memory");
 }
 
@@ -148,7 +245,7 @@ void startPipe(const Pipe &pipe, unsigned interface, const ShengDpTiming &timing
   const uint32_t values[][2] = {{0x25c, 0xf0000 | pipe.pingpong}, {4, 0x800000}, {8, plan.hsync_ctl}, {0xc, plan.vsync_per_f0}, {0x14, plan.vsync_pw_f0}, {0x1c, plan.disp_vstart_f0},
     {0x24, plan.disp_vend_f0}, {0x2c, 0}, {0x34, 0}, {0x3c, plan.disp_hctl}, {0x40, 0}, {0x50, plan.pol_ctl}, {0x60, 0x111}, {0x64, plan.disp_hctl}, {0x8c, 0x11}, {0x90, 0x2100}};
   for (const auto &v : values) timer(interface, v[0]) = v[1];
-  const uint32_t control[][2] = {{pipe.layers[0][0], pipe.layers[0][1]}, {pipe.layers[1][0], pipe.layers[1][1]}, {0x14, 0xf0000000}, {0xe4, pipe.mergeBit}, {0xf4, 1u << interface}, {0xfc, 3u << pipe.fetch}, {0x134, 1u << interface}, {0x100, pipe.mergeBit}, {0x110, 1u << interface}, {0x80, 0}, {0x84, 0},   // no pointer until it moves
+  const uint32_t control[][2] = {{pipe.layers[0][0], pipe.layers[0][1]}, {pipe.layers[1][0], pipe.layers[1][1]}, {0x14, 0xf0000000}, {0xe4, pipe.mergeBit}, {0xf4, 1u << interface}, {0xfc, 3u << pipe.fetch}, {0x134, 1u << interface}, {0x100, pipe.mergeBit}, {0x110, 1u << interface}, {pipe.pointer.layer, 0}, {pipe.pointer.layer + 4, 0},   // no pointer until it moves
     {0x18, 1u << 31 | 1 << 23 | 1 << 17 | pipe.mixerBits | 3 << pipe.planeBit}, {0x1c, 1}};
   for (const auto &v : control) gDpu[(pipe.control + v[0]) / 4] = v[1];
   __asm__ volatile("dsb sy" ::: "memory");
@@ -165,6 +262,14 @@ void stopPipe(const Pipe &pipe, unsigned interface)
   timer(interface, 0x25c) = 0xf000f;
   __asm__ volatile("dsb sy" ::: "memory");
 }
+// Width, height, whole line and frame, sync and back porch across, then down, rate in 1/65536 Hz, clock in Hz.
+void timingWords(const ShengDpTiming &m, uint32_t out[10])
+{
+  const uint32_t across = m.h_active + m.h_blank, down = m.v_active + m.v_blank;
+  const uint32_t values[10] = {m.h_active, m.v_active, across, down, m.h_sync_width, uint32_t(m.h_blank - m.h_front_porch - m.h_sync_width), m.v_sync_width,
+    uint32_t(m.v_blank - m.v_front_porch - m.v_sync_width), uint32_t((uint64_t(m.pixel_clock_khz) * 1000 << 16) / (uint64_t(across) * down)), m.pixel_clock_khz * 1000};
+  memcpy(out, values, sizeof values);
+}
 // INTF counts two pixels per clock.
 bool readMode()
 {
@@ -172,12 +277,18 @@ bool readMode()
   if (!total) return false;
   gMode = {((h >> 16) - (h & 0xffff) + 1) * 2, (last - first) / total + 1, total * 2, timing0(0xc) / total, (hsync & 0xffff) * 2,
            ((h & 0xffff) - (hsync & 0xffff)) * 2, timing0(0x14) / total, (first - timing0(0x14)) / total, 60, 0};
+  IOSleep(40);                                             // the first frame may be shorter
   const uint32_t frame = timing0(0xac), line = timing0(0xb0);
   const uint64_t begun = mach_absolute_time();
   IOSleep(500);
   const uint64_t lines = uint64_t(timing0(0xac) - frame) * gMode.lines + timing0(0xb0) - line;
   gMode.interval = lines ? (mach_absolute_time() - begun) * gMode.lines / lines : 0;
   if (gMode.interval) gMode.hz = uint32_t((24000000 + gMode.interval / 2) / gMode.interval);
+  for (gNow = 0; gNow < gInfo.mode_count; ++gNow) {
+    const ShengDpTiming &m = gInfo.modes[gNow];
+    if (m.h_active == gMode.width && m.v_active == gMode.height && m.h_active + m.h_blank == gMode.total && m.v_active + m.v_blank == gMode.lines && IOMax(m.refresh_hz, gMode.hz) - IOMin(m.refresh_hz, gMode.hz) < 3) break;
+  }
+  if (gNow == gInfo.mode_count) gNow = gInfo.mode_count = 0;   // set by the firmware, not a mode of the monitor: the only one then
   IOLog("DragonDisplay: %s, %ux%u, %u Hz, lines %u, period %llu\n", gInfo.name, gMode.width, gMode.height, gMode.hz, gMode.lines, gMode.interval);
   return gMode.interval;
 }
@@ -196,9 +307,10 @@ __attribute__((noreturn, noinline, used)) void dragonDisplayBackendGuard(unsigne
 }
 }
 
+bool switchMode(unsigned index);
 class DragonDisplay : public IOMobileFramebufferLegacy {
   OSDeclareDefaultStructors(DragonDisplay)
-  struct Slot { OSObject *surface; IOMemoryDescriptor *memory; uint32_t address; uint64_t used; };
+  struct Slot { OSObject *surface; IOMemoryDescriptor *memory; uint32_t address; uint64_t used; uint32_t size[2]; Place to; };
   struct SwapInfo { uint32_t swapID, pad; uint64_t words[5]; };
   static_assert(sizeof(SwapInfo) == 48, "IOMobileFramebufferLegacy::SwapInfoBlob");
 
@@ -207,8 +319,10 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
   IOPMPowerState pmStates[2];
   IOTimerEventSource *vblankTimer, *fenceTimer;
   uint64_t shownAt, clock;
-  uint32_t fenceTarget, latchFrame, colorRemapMode;
+  struct { uint64_t pages[3]; NativeAdrenoSurfaceFenceInfo asked; bool known; } fences[2];
+  uint32_t latchFrame, colorRemapMode;
   const OriginalLegacySwapRequest *fenceFor, *latchRequest;
+  const OSObject *pointerShown;                            // only compared: another one may still be drawn
   Slot slots[kSlots];
   int shown, pending;
   static constexpr unsigned kValidatedCap = 16, kSwapInfoRing = 6;
@@ -285,33 +399,35 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
         const uint32_t address = mapSlot(unsigned(pick), memory);
         if (!address) { memory->complete(); return -1; }
         surface->retain(); memory->retain();
-        slot = {surface, memory, address, clock};
+        slot = {surface, memory, address, clock, {}, {}};
         return pick;
     }
 
     bool publishMode() {
         OSObject *color = native_legacy_ioav_color(2, 8, 0, 0, 0, 1, false, nullptr, nullptr, nullptr, nullptr);
-        const uint32_t clock = gMode.total * gMode.lines * gMode.hz;
-        uint32_t td[20] = {};
-        td[1] = gMode.total; td[2] = gMode.width; td[3] = gMode.hsync; td[4] = gMode.hback;
-        td[5] = gMode.total - gMode.width - gMode.hsync - gMode.hback; td[7] = 1;
-        td[9] = gMode.lines; td[10] = gMode.height; td[11] = gMode.vsync; td[12] = gMode.vback;
-        td[13] = gMode.lines - gMode.height - gMode.vsync - gMode.vback; td[14] = gMode.hz << 16; td[17] = clock;
-        OSObject *timing = native_legacy_ioav_timing(td, 2, 4);
-        OSArray *colors = OSArray::withCapacity(1), *timings = OSArray::withCapacity(1);
+        OSArray *colors = OSArray::withCapacity(1), *timings = OSArray::withCapacity(SHENG_DP_MAX_MODES);
         OSDictionary *attributes = OSDictionary::withCapacity(16), *product = OSDictionary::withCapacity(8), *chromaticity = OSDictionary::withCapacity(3);
         OSDictionary *white = makePoint(20493, 21561), *transport = OSDictionary::withCapacity(2), *source = OSDictionary::withCapacity(6);
         OSDictionary *scaling = OSDictionary::withCapacity(2), *layers = OSDictionary::withCapacity(1);
         bool done = false;
-        if (color && timing && colors && timings && attributes && product && chromaticity && white && transport && source && scaling && layers) {
+        if (color && colors && timings && attributes && product && chromaticity && white && transport && source && scaling && layers) {
             auto number = [](OSObject *element, uint64_t id, uint32_t score) {   // IOAVElement: number and score
                 memcpy(reinterpret_cast<uint8_t *>(element) + 16, &id, 8);
                 memcpy(reinterpret_cast<uint8_t *>(element) + 24, &score, 4);
             };
             number(color, kColor, kColor);
-            number(timing, gTiming, 200000);
-            done = colors->setObject(color) && timings->setObject(timing);
-            native_legacy_ioav_timing_colors(timing, colors);
+            done = colors->setObject(color);
+            for (unsigned i = 0; i < IOMax(1u, unsigned(gInfo.mode_count)); ++i) {
+                uint32_t t[10] = {gMode.width, gMode.height, gMode.total, gMode.lines, gMode.hsync, gMode.hback, gMode.vsync, gMode.vback, gMode.hz << 16, gMode.total * gMode.lines * gMode.hz};
+                if (gInfo.mode_count) timingWords(gInfo.modes[i], t);
+                const uint32_t data[20] = {0, t[2], t[0], t[4], t[5], t[2] - t[0] - t[4] - t[5], 0, 1, 0, t[3], t[1], t[6], t[7], t[3] - t[1] - t[6] - t[7], t[8], 0, 0, t[9]};
+                OSObject *timing = native_legacy_ioav_timing(data, 2, 4);
+                if (!timing) { done = false; break; }
+                number(timing, gTiming + i, i == gNow ? 200000 : 1000 - i);
+                native_legacy_ioav_timing_colors(timing, colors);
+                done = done && timings->setObject(timing);
+                timing->release();
+            }
             done = done && putString(product, "ManufacturerID", gInfo.valid ? gInfo.mfg : "DPX") && putNumber(product, "ProductID", gInfo.product_id) && putNumber(product, "SerialNumber", gSerial) &&
                 putString(product, "ProductName", gInfo.name[0] ? gInfo.name : "DisplayPort") &&
                 putPoint(chromaticity, "Red", 41943, 21627) && putPoint(chromaticity, "Green", 19661, 39322) && putPoint(chromaticity, "Blue", 9830, 3932) &&
@@ -327,13 +443,14 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
                 putString(transport, "Upstream", "DisplayPort") && putString(transport, "Downstream", "DisplayPort") &&
                 putNumber(source, "MaxSrcBufferWidth", 16384) && putNumber(source, "MaxSrcBufferHeight", 16384) &&
                 putNumber(source, "MaxSrcRectWidth", 8192) && putNumber(source, "MaxSrcRectTotal", 0) && putNumber(source, "IOMFBMaxCompressedSizeInBytes", 0) &&
-                putNumber(scaling, "RGBLayer_MinScaleFraction", 1) && putNumber(scaling, "RGBLayer_MaxScale", 1) && putNumber(layers, "MaxNumLayers", 1) &&
+                putNumber(scaling, "RGBLayer_MinScaleFraction", 1) && putNumber(scaling, "RGBLayer_MaxScale", 4) && putNumber(layers, "MaxNumLayers", pointerPlane() ? 2 : 1) &&
+                (!pointerPlane() || (setProperty("CursorPlane", 1ULL, 32) && setProperty("IOMFBDisableFlip", kOSBooleanTrue))) &&
                 setProperty("DisplayAttributes", attributes) && setProperty("Transport", transport) && setProperty("ColorElements", colors) &&
                 setProperty("TimingElements", timings) && setProperty("IOMFBMaxSrcPixels", source) && setProperty("IOMFBScalingLimits", scaling) &&
                 setProperty("IOMFBNumLayers", layers) && setProperty("SupportRelbufInfoCb", 1ULL, 32) &&
-                setProperty("DisplayWidth", gMode.width, 32) && setProperty("DisplayHeight", gMode.height, 32) && setProperty("DPTimingModeId", gTiming, 32);
+                setProperty("DisplayWidth", gMode.width, 32) && setProperty("DisplayHeight", gMode.height, 32) && setProperty("DPTimingModeId", gTiming + gNow, 32);
         }
-        OSSafeReleaseNULL(color); OSSafeReleaseNULL(timing); OSSafeReleaseNULL(colors); OSSafeReleaseNULL(timings); OSSafeReleaseNULL(attributes);
+        OSSafeReleaseNULL(color); OSSafeReleaseNULL(colors); OSSafeReleaseNULL(timings); OSSafeReleaseNULL(attributes);
         OSSafeReleaseNULL(product); OSSafeReleaseNULL(chromaticity); OSSafeReleaseNULL(white); OSSafeReleaseNULL(transport); OSSafeReleaseNULL(source);
         OSSafeReleaseNULL(scaling); OSSafeReleaseNULL(layers);
         return done;
@@ -366,18 +483,36 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
         vblankTimer->wakeAtTime(lastVblank() + gMode.interval + gMode.interval / 100);
     }
 
-    bool gpuWrote(const OriginalLegacySwapRequest *request) {
-        uint32_t submitted = 0, retired = 0;
-        uint32_t detail[3] = {};
-        if (!native_adreno_fences_detail(&submitted, &retired, detail)) {
-            if (detail[2] != 1) return true;               // no GPU yet
-            fenceTimer->setTimeoutUS(200);                 // busy just now, not finished
-            return false;
+    // Waits for what draws these surfaces, not for everything sent to the GPU: the next frame may already be there.
+    bool gpuWrote(const OriginalLegacySwapRequest *request, OSObject *const (&surfaces)[2]) {
+        if (!surfaces[0] && !surfaces[1]) return true;
+        const bool first = fenceFor != request;
+        bool done = true;
+        for (unsigned i = 0; i < 2; ++i) {
+            auto &fence = fences[i];
+            if (first) {
+                fence = {};
+                IOMemoryDescriptor *memory = surfaces[i] ? native_legacy_surface_descriptor(surfaces[i]) : nullptr;
+                if (memory && memory->getLength() >= PAGE_SIZE && memory->prepare() == kIOReturnSuccess) {
+                    const uint64_t bytes = memory->getLength(), at[3] = {0, (bytes / 2) & ~4095ull, (bytes - 4096) & ~4095ull};
+                    for (unsigned page = 0; page < 3; ++page) { IOByteCount length; fence.pages[page] = memory->getPhysicalSegment(at[page], &length, kIOMemoryMapperNone); }
+                    memory->complete();
+                }
+            }
+            NativeAdrenoSurfaceFenceInfo now;
+            if (!surfaces[i]) continue;
+            if (!native_adreno_surface_fence(fence.pages[0], fence.pages[1], fence.pages[2], &now)) {
+                done = done && now.state != 1;             // busy just now; otherwise no GPU yet
+                continue;
+            }
+            if (!fence.known) { fence.known = true; fence.asked = now; }
+            const NativeAdrenoSurfaceFenceInfo &asked = fence.asked;
+            if (asked.flags & 1 || now.epoch != asked.epoch) done = done && int32_t(now.retired - asked.submitted) >= 0;
+            else for (unsigned ring = 0; ring < 2; ++ring) done = done && (!asked.target[ring] || int32_t(now.done[ring] - asked.target[ring]) >= 0);
         }
-        if (fenceFor != request) { fenceFor = request; fenceTarget = submitted; }
-        if (int32_t(retired - fenceTarget) >= 0) { fenceFor = nullptr; return true; }
-        fenceTimer->setTimeoutUS(200);
-        return false;
+        fenceFor = done ? nullptr : request;
+        if (!done) fenceTimer->setTimeoutUS(200);
+        return done;
     }
     static void fenceFired(OSObject *owner, IOTimerEventSource *) {
         auto *self = static_cast<DragonDisplay *>(owner);
@@ -386,6 +521,17 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
     }
 
     void finish(const OriginalLegacySwapRequest *request) {
+        // IOMobileFramebuffer puts a frame with nothing but the pointer before the one already shown, which then cannot be completed.
+        const OriginalLegacySwapRequest *queued = pendingSwapRequest();
+        while (queued && queued != request) queued = queuedAfter(queued);
+        for (const OriginalLegacySwapRequest *before; queued && (before = pendingSwapRequest()) != request && activateOnlyPendingSwap(before);) {
+            if (layersUpdated(before) & 2 && !(layersUpdated(request) & 2) && pointerPlane()) {
+                pointer(kSecond, gInterface, before);
+                memcpy(&pointerShown, reinterpret_cast<const unsigned char *>(before) + kRequestSurfaces + 8, sizeof(pointerShown));
+            }
+            removeValidated(before);
+            IOMobileFramebufferLegacy::completeCurrentSwap();
+        }
         if (activateOnlyPendingSwap(request)) {
             removeValidated(request);
             IOMobileFramebufferLegacy::completeCurrentSwap();
@@ -394,7 +540,22 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
         kickSwapQueue();
     }
 
-    // A monitor appeared or vanished, on the work loop. Unfinished frames are completed as not shown.
+    // Unfinished frames are completed as not shown, the pipeline is stopped or shows another mode.
+    void drop() {
+        vblankTimer->cancelTimeout();
+        fenceTimer->cancelTimeout();
+        armed = false;
+        fenceFor = latchRequest = nullptr;
+        for (const OriginalLegacySwapRequest *request; (request = pendingSwapRequest()) && activateOnlyPendingSwap(request);) IOMobileFramebufferLegacy::completeCurrentSwap();
+        clearValidated();
+        transferred = false;
+        shown = pending = -1;
+        for (Slot &slot : slots) {
+            if (slot.surface) { slot.memory->complete(); slot.memory->release(); slot.surface->release(); }
+            slot = {};
+        }
+    }
+    // A monitor appeared or vanished, on the work loop.
     void plug(bool on) {
         if (on == connected) return;
         if (on) {
@@ -405,21 +566,11 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
             publishMode();
             native_legacy_set_refresh_properties(this);
             connected = true;
+            gBlank = false;
         } else {
             connected = false;
-            vblankTimer->cancelTimeout();
-            fenceTimer->cancelTimeout();
-            armed = false;
-            fenceFor = latchRequest = nullptr;
-            for (const OriginalLegacySwapRequest *request; (request = pendingSwapRequest()) && activateOnlyPendingSwap(request);) IOMobileFramebufferLegacy::completeCurrentSwap();
-            clearValidated();
-            transferred = false;
             stopPipe(kSecond, gInterface);
-            shown = pending = -1;
-            for (Slot &slot : slots) {
-                if (slot.surface) { slot.memory->complete(); slot.memory->release(); slot.surface->release(); }
-                slot = {};
-            }
+            drop();
         }
         OriginalLegacyStateRequest request = {0, on, 0, on, 1, {}};
         applyStateRequest(&request, false);
@@ -427,6 +578,10 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
         if (on) arm();
     }
 
+    void showSlot(int index) {
+        const Slot &slot = slots[index];
+        show(kSecond, slot.size[0], slot.size[1], slot.address, uint32_t(native_legacy_surface_stride(slot.surface)), slot.to);
+    }
     void kickOnce() {
         if (!logicalPM || !connected || transferred) return;
         const OriginalLegacySwapRequest *request = pendingSwapRequest();
@@ -434,15 +589,21 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
         OSObject *surface = nullptr;
         memcpy(&surface, reinterpret_cast<const unsigned char *>(request) + kRequestSurfaces, sizeof(surface));
         transferred = true;
+        const bool moved = pointerPlane() && layersUpdated(request) & 2;
+        OSObject *arrow = nullptr;
+        if (moved) memcpy(&arrow, reinterpret_cast<const unsigned char *>(request) + kRequestSurfaces + 8, sizeof(arrow));
+        if (!gpuWrote(request, {surface, arrow != pointerShown ? arrow : nullptr})) return;
+        if (moved) { pointer(kSecond, gInterface, request); pointerShown = arrow; }
         if (!surface) { finish(request); return; }
-        if (!gpuWrote(request)) return;
         IOMemoryDescriptor *memory = native_legacy_surface_descriptor(surface);
         const int slot = memory ? slotFor(surface, memory) : -1;
         if (slot < 0) { finish(request); return; }
         latchFrame = timing0(0xac);
         pending = slot;
         latchRequest = request;
-        show(kSecond, gMode.width, gMode.height, slots[slot].address, uint32_t(native_legacy_surface_stride(surface)));
+        memcpy(slots[slot].size, reinterpret_cast<const unsigned char *>(request) + kRequestRect0 + 8, 8);
+        memcpy(&slots[slot].to, reinterpret_cast<const unsigned char *>(request) + kRequestRect1, sizeof(Place));
+        showSlot(slot);
         arm();
     }
 
@@ -486,7 +647,7 @@ public:
         getWorkLoop()->runAction([](OSObject *owner, void *, void *, void *, void *) -> IOReturn {
             auto *self = static_cast<DragonDisplay *>(owner);
             const int slot = self->pending >= 0 ? self->pending : self->shown;
-            if (slot >= 0) show(kSecond, gMode.width, gMode.height, self->slots[slot].address, uint32_t(native_legacy_surface_stride(self->slots[slot].surface)));
+            if (slot >= 0) self->showSlot(slot);
             return kIOReturnSuccess;
         }, this);
     }
@@ -505,34 +666,52 @@ public:
         return ordinal > 1 ? kIOReturnUnsupported : IOMobileFramebufferLegacy::setPowerState(ordinal, device);
     }
     IOReturn setDigitalOutMode(uint32_t color, uint32_t timing) override {
-        return color == kColor && timing == gTiming ? kIOReturnSuccess : kIOReturnBadArgument;
+        const uint32_t index = timing - gTiming;
+        if (color != kColor || index >= IOMax(1u, unsigned(gInfo.mode_count))) return kIOReturnBadArgument;
+        if (index == gNow) return kIOReturnSuccess;
+        if (!connected || !switchMode(index)) return kIOReturnError;
+        drop();
+        installBootDimensions(gMode.width, gMode.height);
+        native_legacy_set_refresh_properties(this);
+        setProperty("DisplayWidth", gMode.width, 32); setProperty("DisplayHeight", gMode.height, 32); setProperty("DPTimingModeId", timing, 32);
+        arm();
+        return kIOReturnSuccess;
     }
 
     bool validateSwap(const OriginalLegacySwapRequest *request) override {
         const auto *bytes = reinterpret_cast<const unsigned char *>(request);
         auto word = [&](unsigned off) { uint32_t v = 0; memcpy(&v, bytes + off, 4); return v; };
-        const uint32_t width = gMode.width, height = gMode.height, updated = word(kRequestMasks), disabled = word(kRequestMasks + 4), background = word(kRequestMasks + 8);
+        const uint32_t width = gMode.width, height = gMode.height, judged = pointerPlane() ? ~2u : ~0u,   // pointer() looks at layer 1 itself
+            updated = word(kRequestMasks) & judged, disabled = word(kRequestMasks + 4) & judged, background = word(kRequestMasks + 8);
         OSObject *surfaces[4] = {};
         memcpy(surfaces, bytes + kRequestSurfaces, sizeof(surfaces));
+        if (pointerPlane()) surfaces[1] = nullptr;
         bool ok = logicalPM && connected && !surfaces[1] && !surfaces[2] && !surfaces[3] && word(kRequestDims) == width && word(kRequestDims + 4) == height;
         for (unsigned off = kRequestOptions; off <= kRequestOptions + 8; off += 4) ok = ok && word(off) == 0;
         if (OSObject *surface = surfaces[0]; ok && surface) {
-            const unsigned rects[] = {kRequestRect0, kRequestRect1};
-            for (unsigned off : rects) ok = ok && !word(off) && !word(off + 4) && word(off + 8) == width && word(off + 12) == height;
+            const uint32_t across = word(kRequestRect0 + 8), down = word(kRequestRect0 + 12);   // of the picture, from its corner
+            Place to;
+            memcpy(&to, bytes + kRequestRect1, sizeof(to));
+            ok = ok && !word(kRequestRect0) && !word(kRequestRect0 + 4) && across && down && !((across | to.width) & 1) && to.width <= width && to.height <= height &&
+                to.x * 2 + to.width == width && to.y + to.height <= height && across <= to.width && down <= to.height && to.width <= across * 4 && to.height <= down * 4;
             ok = ok && surface->metaCast("IOSurface") && native_legacy_single_layer_state(updated, disabled, background);
             IOMemoryDescriptor *memory = ok ? native_legacy_surface_descriptor(surface) : nullptr;
             const uint32_t format = ok ? native_legacy_surface_format(surface) : 0, planes = ok ? native_legacy_surface_planes(surface) : 0;
             ok = ok && memory && ((format == 0x42475241 && !planes) || (format == 0x26424741 && planes <= 1)) &&   // BGRA, &BGA
-                native_legacy_surface_width(surface) >= width && native_legacy_surface_height(surface) >= height &&
-                native_legacy_surface_bounds_bpp(width, height, 4, native_legacy_surface_stride(surface), native_legacy_surface_allocation(surface), memory->getLength());
+                native_legacy_surface_width(surface) >= across && native_legacy_surface_height(surface) >= down &&
+                native_legacy_surface_bounds_bpp(across, down, 4, native_legacy_surface_stride(surface), native_legacy_surface_allocation(surface), memory->getLength());
         } else if (ok) {
-            ok = native_legacy_blank_state(updated, disabled, background) ||
+            ok = native_legacy_blank_state(updated, disabled, background) || (pointerPlane() && !(updated & 0x7fffffff)) ||   // nothing but the pointer
                 (!((updated | disabled) & ~0x8000000fu) && !(updated & ~disabled) && updated >> 31 && background);
         }
-        if (ok) addValidated(request);
-        else {
+        if (ok) {
+            addValidated(request);
+            if (surfaces[0]) gBlank = false;
+            else if (native_legacy_blank_state(updated, disabled, background) && !(background & 0xffffff)) gBlank = true;
+        } else {
             removeValidated(request);
-            if (rejected++ < 8) IOLog("DragonDisplay: frame rejected: %x %x %x, %ux%u, format %x, planes %u\n", updated, disabled, background, word(kRequestDims), word(kRequestDims + 4),
+            if (rejected++ < 8) IOLog("DragonDisplay: frame rejected: %x %x %x, %ux%u, %ux%u to %ux%u at %u,%u, format %x, planes %u\n", updated, disabled, background, word(kRequestDims), word(kRequestDims + 4),
+                word(kRequestRect0 + 8), word(kRequestRect0 + 12), word(kRequestRect1 + 8), word(kRequestRect1 + 12), word(kRequestRect1), word(kRequestRect1 + 4),
                 surfaces[0] ? native_legacy_surface_format(surfaces[0]) : 0, surfaces[0] ? native_legacy_surface_planes(surfaces[0]) : 0);
         }
         return ok;
@@ -700,8 +879,28 @@ bool linkUp(const Port &port)
   if (!dragon_dp_connect(port.reverse, port.lanes, &gInfo, &gSerial, &timing)) return false;
   startPipe(kSecond, gInterface, timing);
   if (!dragon_dp_video()) return false;
-  ++gTiming;
+  gTiming += 32;
   return readMode();
+}
+Port gPort;                                                // the one the monitor is on
+bool relink(ShengDpTiming timing)                          // the same monitor in this mode; zeros: in the only one
+{
+  ShengDpEdidInfo info;
+  uint32_t serial;
+  const ShengDpTiming wanted = timing;
+  stopPipe(kSecond, gInterface);
+  if (!dragon_dp_connect(gPort.reverse, gPort.lanes, &info, &serial, &timing) || serial != gSerial) return false;
+  if (wanted.h_active ? memcmp(&timing, &wanted, sizeof timing) != 0 : timing.h_active != gMode.width || timing.v_active != gMode.height) return false;
+  startPipe(kSecond, gInterface, timing);
+  return dragon_dp_video();
+}
+void reconnect()                                           // watch() starts from the beginning
+{
+  IOLockLock(gLock);
+  gPorts[gInterface / 4] = gPort;
+  gPorts[gInterface / 4].changed = true;
+  IOLockWakeup(gLock, gPorts, true);
+  IOLockUnlock(gLock);
 }
 
 // ---- HDMI: the main screen, INTF 6 ----
@@ -709,10 +908,42 @@ constexpr unsigned kHdmi = 6;
 struct Screen { ShengDpEdidInfo info; uint32_t serial; unsigned now; uint64_t base, bytes; IOBufferMemoryDescriptor *memory; bool dark; } gScreen;
 IOLock *gLinkLock;                                         // DragonDp.cpp works with one port at a time
 
+// The planes read the surfaces of WindowServer, as on USB-C; with the boot argument hdmi-direct=0, a copy in the memory of the screen.
+// NativeLegacyDisplay.cpp maps and presents them; here they are kept from a pipeline that is being set up.
+struct Direct { IOLock *lock; bool up; uint32_t boot, bootStride, address, stride, width, height; } gDirect;
+void directShow() { show(kMain, gDirect.width, gDirect.height, gDirect.address ? gDirect.address : gDirect.boot, gDirect.address ? gDirect.stride : gDirect.bootStride, {0, 0, gDirect.width, gDirect.height}); }
+void directDown()
+{
+  if (!gDirect.lock) return;
+  IOLockLock(gDirect.lock);
+  gDirect.up = false;
+  IOLockUnlock(gDirect.lock);
+}
+bool directPresent(void *, const native_dpu::LayerDesc *layer, uint32_t, bool, uint64_t *)
+{
+  IOLockLock(gDirect.lock);
+  gDirect.address = layer->surface.pages ? layer->iova : 0;   // without pages it is the memory of the screen
+  gDirect.stride = layer->stride;
+  if (gDirect.up) directShow();
+  IOLockUnlock(gDirect.lock);
+  return true;                                             // the other way out is the pipeline of USB-C
+}
+bool directLatched(void *, uint64_t *) { return !gDirect.up || !(gDpu[(kMain.control + 0x18) / 4] & 3 << kMain.planeBit); }
+bool directStart(void *, uint32_t width, uint32_t height, uint32_t)
+{
+  PE_Video video = {};
+  if (PE_current_console(&video) || !gDpu) return false;
+  gDirect = {gDirect.lock, (timer(kHdmi, 0) & 1) != 0, uint32_t(video.v_baseAddr), uint32_t(video.v_rowBytes), 0, 0, width, height};
+  return true;
+}
+const NativeDpuBackendOps kDirectOps = {.abiVersion = native_dpu::kBackendAbiVersionV2, .structSize = sizeof(NativeDpuBackendOps), .name = "DragonDisplay",
+                                        .start = directStart, .present = directPresent, .pollLatched = directLatched};
+
 // Brings up the link and the pipeline in the wanted mode, or in the best one if the monitor does not have it.
 IOMemoryMap *screenUp(ShengDpTiming mode, Screen *to, PE_Video *video)
 {
   dragon_scan_set(0, 0, 0);
+  directDown();
   stopPipe(kMain, kHdmi);
   dragon_dp_down(false);
   if (!dragon_dp_connect(false, 4, &to->info, &to->serial, &mode)) return nullptr;
@@ -746,7 +977,10 @@ IOMemoryMap *screenUp(ShengDpTiming mode, Screen *to, PE_Video *video)
   video->v_depth = 32; video->v_display = 1;
   startPipe(kMain, kHdmi, mode);
   if (!dragon_dp_video()) { mapped->release(); return nullptr; }
-  show(kMain, mode.h_active, mode.v_active, address, stride);
+  if (gDirect.lock) IOLockLock(gDirect.lock);
+  gDirect = {gDirect.lock, true, address, stride, same ? gDirect.address : 0, gDirect.stride, mode.h_active, mode.v_active};
+  directShow();
+  if (gDirect.lock) IOLockUnlock(gDirect.lock);
   const uint32_t across = mode.h_active + mode.h_blank, down = mode.v_active + mode.v_blank;
   dragon_scan_set(down, mode.v_blank - mode.v_front_porch, uint64_t(across) * down * 24000 / mode.pixel_clock_khz);
   to->now = unsigned(IOMax(0, sheng_dp_find_mode(to->info.modes, to->info.mode_count, &mode)));
@@ -776,20 +1010,22 @@ void screenFound(IOService *display)
   dragon_dp_select(gInterface / 4);
 }
 
-// Called several times a second. Without a monitor the screen stays as it was, so windows do not move.
+bool gGone;                                                // no monitor on HDMI
+extern "C" { volatile uint32_t dragon_monitors; }           // for the list of sound outputs: 1 HDMI, 2 USB-C; a sleeping monitor counts
+// Called several times a second.
 void screenWatch(IOService *display)
 {
-  static bool gone;
   static unsigned hold, tries, looks, off;
   if (!gScreen.base) return;
   // A black picture keeps the backlight of a monitor on, only the loss of the signal lets it sleep.
   // Not at once: macOS also blanks the screen for a moment when it changes the mode.
-  if (native_legacy_panel_off) {
-    if (off < 5 && ++off == 5 && !gone && !gScreen.dark) {
+  if (screenOff()) {
+    if (off < 5 && ++off == 5 && !gGone && !gScreen.dark) {
       IOLockLock(gLinkLock);
       dragon_dp_select(2);
       dragon_scan_set(0, 0, 0);
       dragon_dp_sleep();
+      directDown();
       stopPipe(kMain, kHdmi);
       dragon_dp_down(false);
       dragon_dp_select(gInterface / 4);
@@ -804,9 +1040,9 @@ void screenWatch(IOService *display)
   IOMemoryMap *mapped = nullptr;
   PE_Video video;
   bool other = false;
-  if (state != 1) gone = true;
+  if (state != 1) gGone = true;
   else if (hold) --hold;
-  else if (gone || gScreen.dark) {                         // quiet since the last look
+  else if (gGone || gScreen.dark) {                         // quiet since the last look
     static Screen next;
     next = gScreen;
     const bool known = dragon_dp_describe(&next.info, &next.serial);
@@ -818,7 +1054,7 @@ void screenWatch(IOService *display)
     } else {
       other = memcmp(&next.info, &gScreen.info, sizeof next.info) || next.serial != gScreen.serial;
       tries = looks = 0;
-      gone = false;
+      gGone = false;
       if (other || gScreen.dark || !dragon_dp_good()) {
         ShengDpTiming mode = {};
         if (!other) mode = gScreen.info.modes[gScreen.now];
@@ -831,18 +1067,32 @@ void screenWatch(IOService *display)
   }
   dragon_dp_select(gInterface / 4);
   IOLockUnlock(gLinkLock);
-  if (mapped && other) native_legacy_new_screen(display, mapped, &video, gScreen.now);
+  if (mapped && other) { native_legacy_new_screen(display, mapped, &video, gScreen.now); gPlugged = true; }
   else OSSafeReleaseNULL(mapped);                          // the same memory and mode
+}
+
+// Without a monitor the screen of HDMI stays as it was, so windows do not move. Not next to a USB-C display: they would be out of sight.
+void screenPlug(IOService *display, bool on)
+{
+  if (on == gPlugged) return;
+  if (on) native_legacy_panel_off = 0;                     // it was blanked when it went away
+  gPlugged = on;
+  IOLog("DragonDisplay: HDMI %s\n", on ? "shown to macOS" : "hidden, no monitor");
+  display->getWorkLoop()->runAction([](OSObject *owner, void *state, void *, void *, void *) -> IOReturn {
+    native_legacy_hotplug_notify(owner, state != nullptr);
+    return kIOReturnSuccess;
+  }, display, on ? display : nullptr);
 }
 
 // There is one external display: it goes to the port where a monitor appeared first; the other waits until the first is released.
 void watch(IOService *primary, DragonDisplay *display, bool up)
 {
   unsigned off = 0;                                        // like in screenWatch()
-  Port now = {};
   for (;;) {
     screenWatch(primary);
-    if (native_legacy_panel_off) {
+    screenPlug(primary, !up || !gGone);
+    dragon_monitors = !gGone | up << 1;
+    if (screenOff()) {
       if (off < 5 && ++off == 5 && up) {
         IOLockLock(gLinkLock);
         dragon_dp_sleep();
@@ -850,21 +1100,13 @@ void watch(IOService *primary, DragonDisplay *display, bool up)
       }
     } else {
       if (off == 5 && up) {
-        ShengDpTiming timing = {};
-        ShengDpEdidInfo info;
-        uint32_t serial;
         IOLockLock(gLinkLock);
-        stopPipe(kSecond, gInterface);
-        bool good = dragon_dp_connect(now.reverse, now.lanes, &info, &serial, &timing) && serial == gSerial && timing.h_active == gMode.width && timing.v_active == gMode.height;
-        if (good) { startPipe(kSecond, gInterface, timing); good = dragon_dp_video(); }
+        ShengDpTiming timing = {};
+        if (gInfo.mode_count) timing = gInfo.modes[gNow];
+        const bool good = relink(timing);
         IOLockUnlock(gLinkLock);
         if (good) display->again();
-        else {                                             // another monitor, or none
-          IOLockLock(gLock);
-          gPorts[gInterface / 4] = now;
-          gPorts[gInterface / 4].changed = true;
-          IOLockUnlock(gLock);
-        }
+        else reconnect();                                  // another monitor, or none
       }
       off = 0;
     }
@@ -881,7 +1123,7 @@ void watch(IOService *primary, DragonDisplay *display, bool up)
     for (unsigned i = 0; i < 3; ++i) {
       const Port &port = ports[i];
       if (!port.changed) continue;
-      if (up && i == gInterface / 4) { if (port.detail) now = port; if (off == 5 && port.detail & 2) continue; }   // a sleeping monitor may drop HPD
+      if (up && i == gInterface / 4) { if (port.detail) gPort = port; if (off == 5 && port.detail & 2) continue; }   // a sleeping monitor may drop HPD
       IOLog("DragonDisplay: USB-C %u: mode %u, display %u, lanes %u, reversed %u, interrupt %u\n", i, port.detail, port.display, port.lanes, port.reverse, port.attention);
       if (i < 2 && (!up || i == gInterface / 4)) {
         if (!up) choose(i);
@@ -905,7 +1147,7 @@ void watch(IOService *primary, DragonDisplay *display, bool up)
           for (unsigned step = 0; n && step < 10 && !gPorts[i].changed; ++step) IOSleep(100);
           if (gPorts[i].changed) break;
           IOLockLock(gLinkLock);
-          if ((up = linkUp(port))) now = port;
+          if ((up = linkUp(port))) gPort = port;
           if (!up) { stopPipe(kSecond, gInterface); dragon_dp_down(false); }
           IOLockUnlock(gLinkLock);
           if (up) display->attached(true);
@@ -917,15 +1159,23 @@ void watch(IOService *primary, DragonDisplay *display, bool up)
 }
 }
 
+extern "C" {
+volatile uint32_t native_ufs_dpu_state;                    // the top bit offers the display controller to NativeLegacyDisplay.cpp
+uint32_t native_ufs_dpu_map(unsigned slot, const uint64_t *physical, unsigned count)
+{
+  if (slot >= kAllSlots - kHdmiSlot || count > kSlotPages) return 0;
+  slot += kHdmiSlot;
+  uint64_t *pages = gPages + slot * kSlotPages;
+  for (unsigned i = 0; i < kSlotPages; ++i) pages[i] = i < count ? physical[i] | 1ull << 10 | 3ull << 8 | 1ull << 6 | 3 : 0;
+  clean(pages, kSlotPages * 8);
+  return dragon_smmu_stream(0, gTablePhysical) ? kIova + slot * kSlotPages * 4096 : 0;
+}
+}
 extern "C" unsigned native_legacy_refresh_hz(void) { return gScreen.info.mode_count ? gScreen.info.modes[gScreen.now].refresh_hz : 60; }
 extern "C" unsigned dragon_screen_mode(unsigned index, uint32_t timing[10])
 {
   if (index < gScreen.info.mode_count) {
-    const ShengDpTiming &m = gScreen.info.modes[index];
-    const uint32_t across = m.h_active + m.h_blank, down = m.v_active + m.v_blank;
-    const uint32_t values[10] = {m.h_active, m.v_active, across, down, m.h_sync_width, uint32_t(m.h_blank - m.h_front_porch - m.h_sync_width), m.v_sync_width,
-      uint32_t(m.v_blank - m.v_front_porch - m.v_sync_width), uint32_t((uint64_t(m.pixel_clock_khz) * 1000 << 16) / (uint64_t(across) * down)), m.pixel_clock_khz * 1000};
-    memcpy(timing, values, sizeof values);
+    timingWords(gScreen.info.modes[index], timing);
   }
   return gScreen.info.mode_count;
 }
@@ -943,48 +1193,17 @@ extern "C" IOMemoryMap *dragon_screen_set(unsigned index, PE_Video *video)
   return mapped;
 }
 
-// The pointer of the HDMI screen: DMA 2 above the desktop (LM 4 and 5 take their part of a plane, as in Linux). It is copied,
-// so the surface may be released at once. No pixels - hidden.
-extern "C" void dragon_pointer(const uint8_t *pixels, uint32_t stride, const uint32_t from[4], const uint32_t to[4])
-{
-  constexpr uint32_t kSide = 1024, kBytes = kSide * kSide * 4;
-  static IOBufferMemoryDescriptor *memory;
-  static uint32_t address, turn;
-  if (!gDpu || !(timer(kHdmi, 0) & 1)) return;             // no picture, screenUp() starts without a pointer
-  volatile uint32_t *plane = gDpu + 0x28000 / 4, *desktop = gDpu + kMain.planes / 4, *mixers = gDpu + kMain.mixers / 4, *control = gDpu + kMain.control / 4;
-  if (!memory && (memory = IOBufferMemoryDescriptor::withOptions(kIODirectionInOut, 2 * kBytes, 16384)) && memory->prepare() == kIOReturnSuccess)
-    address = mapSlot(kSlots + 1, memory);
-  const uint32_t halves = control[kMain.layers[1][0] / 4] ? 2 : 1;   // the firmware shows narrow modes through one mixer
-  int32_t left = 0, top = 0, right = 0, bottom = 0;        // the part that is on the screen
-  if (pixels && address && to[2] && to[3] && to[2] <= kSide && to[3] <= kSide) {
-    left = IOMax(int32_t(to[0]), 0); right = IOMin(int32_t(to[0] + to[2]), int32_t((mixers[1] & 0xffff) * halves));
-    top = IOMax(int32_t(to[1]), 0); bottom = IOMin(int32_t(to[1] + to[3]), int32_t(mixers[1] >> 16));
-  }
-  const bool on = right > left && bottom > top;
-  if (on) {
-    const uint32_t width = right - left, height = bottom - top, size = height << 16 | width;
-    turn ^= 1;                                             // the other half of the memory is on the screen
-    auto *out = static_cast<uint32_t *>(memory->getBytesNoCopy()) + turn * kSide * kSide;
-    for (uint32_t y = 0; y < height; ++y) {
-      const uint8_t *row = pixels + uint64_t(from[1] + (top - int32_t(to[1]) + y) * from[3] / to[3]) * stride;
-      for (uint32_t x = 0; x < width; ++x) memcpy(out + x, row + (from[0] + (left - int32_t(to[0]) + x) * from[2] / to[2]) * 4, 4);
-      clean(out, width * 4);
-      out += kSide;
-    }
-    for (uint32_t at = 0x44; at <= 0x78; at += 4) plane[at / 4] = desktop[at / 4];   // the firmware has not set it up
-    for (uint32_t at = 0x100; at <= 0x120; at += 0x10) { plane[at / 4] = 0; plane[at / 4 + 1] = 0; plane[at / 4 + 2] = size; }
-    plane[0] = size; plane[0xc / 4] = size; plane[8 / 4] = 0; plane[0x10 / 4] = uint32_t(top) << 16 | uint32_t(left);
-    plane[0x14 / 4] = address + turn * kBytes; plane[0x24 / 4] = kSide * 4;
-    plane[0x30 / 4] = 0x237ff; plane[0x34 / 4] = 0x3020001; plane[0x38 / 4] = 0x80000000;
-    for (uint32_t i = 0; i < halves; ++i) { mixers[(i * 0x1000 + 0x80) / 4] = 0x600; mixers[(i * 0x1000 + 0x84) / 4] = 0xff0000; }   // premultiplied alpha
-  }
-  for (uint32_t i = 0; i < halves; ++i) control[0x80 / 4 + i] = on ? 6 : 0;   // the desktop is 5
-  control[0xfc / 4] = (1u << halves) - 1 | on << 2;
-  __asm__ volatile("dsb sy" ::: "memory");
-  control[0x18 / 4] = 1 << 24 | 1 << 17 | (halves == 2 ? kMain.mixerBits : 1 << 10);   // from the next blanking
-  __asm__ volatile("dsb sy" ::: "memory");
-}
+extern "C" void dragon_pointer(const OriginalLegacySwapRequest *request) { pointer(kMain, kHdmi, request); }
 
+bool switchMode(unsigned index)
+{
+  IOLockLock(gLinkLock);
+  dragon_dp_down(false);
+  const bool good = relink(gInfo.modes[index]) && readMode();
+  IOLockUnlock(gLinkLock);
+  if (!good) reconnect();
+  return good;
+}
 static DragonDisplay *gDisplay;
 static bool gUp;
 // macOS numbers displays from the last one registered, and the login screen needs the first to be on: this one goes in before HDMI.
@@ -993,16 +1212,19 @@ extern "C" void dragon_display_start(void)
   gDpu = map(0xae01000, 0x90000);
   uint64_t pagesPhysical = 0;
   gTable = allocate(16384, &gTablePhysical);
-  gPages = allocate((kSlots + 2) * kSlotPages * 8, &pagesPhysical);
+  gPages = allocate(kAllSlots * kSlotPages * 8, &pagesPhysical);
   void *handle = gDpu && gTable && gPages && dragon_dp_map() ? OSMetaClass::preModLoad(g_kernel_kmod_info.name) : nullptr;
   if (!handle) return;
+  uint32_t direct = 1;
+  PE_parse_boot_argn("hdmi-direct", &direct, sizeof direct);
+  if (direct && (gDirect.lock = IOLockAlloc()) && !native_dpu_register_backend(&kDirectOps)) native_ufs_dpu_state = 1u << 31;
   bool live = false;                                       // the firmware already drives the external monitor through CTL 0
   for (unsigned i = 0; i < 2 && !live; ++i) { choose(i); live = dragon_dp_live() && timing0(0) & 1 && gDpu[0x150f4 / 4] == 1u << gInterface; }
   if (live) dragon_dp_describe(&gInfo, &gSerial);
   gUp = live && readMode();
   for (uint64_t i = 2; i < 64; ++i) gTable[i] = i << 30 | 1ull << 10 | 3ull << 8 | 1ull << 6 | 1;   // the UEFI buffer, mapped one to one
   gTable[1] = (gTablePhysical + 4096) | 3;
-  for (unsigned i = 0; i < (kSlots + 2) * kSlotPages / 512; ++i) gTable[512 + i] = (pagesPhysical + i * 4096) | 3;
+  for (unsigned i = 0; i < kAllSlots * kSlotPages / 512; ++i) gTable[512 + i] = (pagesPhysical + i * 4096) | 3;
   clean(gTable, 16384);
   dragon_display_init();
   IOService *parent = IOService::getResourceService();

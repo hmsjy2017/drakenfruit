@@ -24,9 +24,9 @@ CHARTS = {
 # (test, unit, macOS with the native driver, macOS through Vulkan, Linux)
 DRIVERS = [('macOS, native Metal', 'mac'), ('macOS, Metal through Vulkan', 'vulkan'), ('Linux', 'linux')]
 CHARTS['graphics'] = ('Graphics and browsers, longer is better', [
-    ('GravityMark', '', 2038, 1688, 2298), ('MotionMark, Firefox', '', 814, 230, 1093), ('MotionMark, Safari', '', 1667, 1437, None),
-    ('Speedometer, Firefox', '', 16.4, 14.7, 15.8), ('Speedometer, Safari', '', 15.1, 15.1, None),
-    ('JetStream, Firefox', '', 150, 154, 168), ('JetStream, Safari', '', 192, 190, None)])
+    ('GravityMark', '', 2037, 1688, 2298), ('MotionMark, Firefox', '', 814, 230, 1093), ('MotionMark, Safari', '', 1690, 1437, None),
+    ('Speedometer, Firefox', '', 16.2, 14.7, 15.8), ('Speedometer, Safari', '', 16.0, 15.1, None),
+    ('JetStream, Firefox', '', 153, 154, 168), ('JetStream, Safari', '', 191, 190, None)])
 LEFT, WIDTH, BAR, TOTAL = 270, 400, 11, 800
 
 

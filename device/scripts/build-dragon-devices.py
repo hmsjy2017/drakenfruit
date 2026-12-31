@@ -659,7 +659,7 @@ objects = [late, OUT / 'original-bindings.o', OUT / 'original-addresses.o', OUT 
 sys.path.insert(0, str(VENDOR.parents[1] / 'scripts'))
 from absent import close_absent  # noqa: E402
 objects.append(close_absent(objects, ['_native_' + name for name in """dpu_query_ubwc_surface dpu_retain_ubwc_companion dpu_set_scanout_slot
-dpu_ubwc_companion_matches dpu_ubwc_ready ufs_dpu_map ufs_dpu_state""".split()] +
+dpu_ubwc_companion_matches dpu_ubwc_ready""".split()] +
     ['_sheng_' + name for name in """backlight_display display_standby_notify display_standby_wait_awake dpu_vblank_arm dpu_vblank_last_abs
 dpu_vblank_register gpu_note_display_wait""".split()], OUT / 'absent'))
 archive = OUT / 'libNativeLegacyDisplay.late.a'
