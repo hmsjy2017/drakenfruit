@@ -393,6 +393,11 @@ void dragon_dp_bridge_reset(void)
   IOSleep(300);
   set(gBridge, 4, 2);
 }
+// The fan has no switch of its own. Without power the converter is lost too, so this is only for sleep.
+void dragon_fan(bool on)
+{
+  if (gBridge) set(gBridge, 4, on ? 2 : 0);
+}
 // Link speed as the audio clock generator counts it: 0 - 1.62, 1 - 2.7, 2 - 5.4, 3 - 8.1 Gbit/s; the firmware uses the last one.
 unsigned dragon_dp_speed(unsigned connector)
 {

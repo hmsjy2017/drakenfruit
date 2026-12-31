@@ -148,8 +148,8 @@ the system cannot create a key request (error -42966).
 - macOS follows a new monitor only on a display marked `external`. WindowServer takes the display that registered last as the main one, so
   the USB-C display starts before HDMI. An external display with 10-bit colorimetry crashes WindowServer, so 8-bit is reported.
 - When macOS turns the display off (`native_legacy_panel_off`), the driver tells the monitors to sleep over AUX and stops the links: a black
-  picture would keep the backlight on. The picture is back a second after a key. The power of the HDMI converter stays: GPIO 159 is the common 5 V
-  of the board, and the fan stops with it. Not tested: a real HDMI monitor, only a KVM.
+  picture would keep the backlight on. The picture is back a second after a key. The power of the HDMI converter stays: GPIO 159 also feeds
+  the fan, and the board is still at work. Not tested: a real HDMI monitor, only a KVM.
 - For most of the smaller sizes in System Settings macOS gives a smaller surface and the driver scales it, the monitor keeps its native mode:
   the CPU does it for HDMI, whose planes cannot scale, and the planes themselves for USB-C.
 - Tested with a capture device whose EDID was switched between 1080p and 1440p, with sound playing and after sleep. Not tested: real monitors
@@ -230,8 +230,10 @@ the system cannot create a key request (error -42966).
   press opens the shutdown dialog.
 - Suspend to idle: devices are told to sleep, seven cores are turned off through PSCI, the boot core waits in WFI (ArmCpu of UniXNU,
   `platform-sleep=1`; our part of XNU is `platform-sleep.patch`). `armcpu-edge=1` is required, or the kernel panics before sleep.
-- It takes about 9 W, only 1 W less than an idle desktop: the GPU, the display controller and most clocks stay on. Turning the boot core
+- It takes about 6.6 W: the GPU, the display controller and most clocks stay on. Turning the boot core
   off as well (`platform-sleep-psci=0x4100c344`) works but saves nothing measurable, and the timer cannot wake the board then.
+- The fan is off while the board sleeps: GPIO 159 goes low. The temperature is checked every 5 seconds, above 70 °C the fan runs again until
+  50 °C (not seen: after 12 minutes without the fan the cores were at 43 °C).
 - USB (a key or a mouse) and the power button wake the board in under a second; the network and Bluetooth do not. USB devices ask for it
   through the power event interrupt of DWC3, which needs `SUSPHY` set. The button is bit 7 of the PMIC's PON block: its interrupt goes
   through the SPMI arbiter to pin 1 of the PDC (SPI 481) and is unmasked only for the time of sleep.

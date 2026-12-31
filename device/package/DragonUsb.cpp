@@ -351,8 +351,18 @@ static void buttonArm(bool asleep)
   barrier();
 }
 
+void dragon_fan(bool on);
+extern "C" int dragon_cpu_temperature(void);
+// Asleep the fan runs only when the board gets warm.
+static void fanTick()
+{
+  const int now = dragon_cpu_temperature();                            // tenths of a degree
+  if (now > 700) dragon_fan(true);
+  else if (now > 0 && now < 500) dragon_fan(false);
+}
 static void wakePrepare()
 {
+  fanTick();
   buttonArm(true);
   for (unsigned i = 0; i < 6; ++i) if (volatile uint32_t *r = gPortRegs[kWake[i].controller]) {
     rmw(r + kWake[i].phy / 4, 0, 1u << 6);                             // SUSPHY: L2 is entered only with it
@@ -371,6 +381,7 @@ static int wakeAsk(uint32_t intid)
 }
 static void wakeRestore()
 {
+  dragon_fan(true);
   buttonArm(false);
   for (unsigned i = 0; i < 6; ++i) if (volatile uint32_t *r = gPortRegs[kWake[i].controller]) {
     r[kWake[i].status / 4 + 1] = 0;
@@ -381,7 +392,7 @@ static void wakeRestore()
 static void wakeSources()
 {
   static const struct { void (*prepare)(); int (*shouldWake)(uint32_t); void (*restore)(); const uint32_t *spis; uint32_t count; void (*tick)(); uint32_t seconds; }
-    board = {wakePrepare, wakeAsk, wakeRestore, gWakeSpis, 7, nullptr, 0};
+    board = {wakePrepare, wakeAsk, wakeRestore, gWakeSpis, 7, fanTick, 5};
   buttonInit();
   wakeRestore();                                                       // UEFI leaves the events on: a storm of interrupts while awake
   for (unsigned i = 0; i < 6; ++i) if (gPortRegs[kWake[i].controller]) {
