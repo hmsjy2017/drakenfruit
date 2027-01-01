@@ -40,7 +40,7 @@ class Tc956x {
   Descriptor *rx = nullptr, *tx = nullptr;
   uint8_t *data = nullptr;
   uint64_t physical = 0;
-  uint32_t rxAt = 0, txAt = 0;
+  uint32_t rxAt = 0, txAt = 0, mss = 0;
   IOLock *txLock = nullptr;
   thread_call_t receiver = nullptr;
 
@@ -59,7 +59,9 @@ class Tc956x {
     const uint64_t at = bufferAt(i);
     rx[i].w[0] = uint32_t(at); rx[i].w[1] = uint32_t(at >> 32); rx[i].w[2] = 0;
     barrier();
-    rx[i].w[3] = kOwn | 1u << 30;   // interrupt for every packet; another comes only after this one is handled
+    // An interrupt for every packet; under load only the timer of register 0x313c. Without it each packet woke four threads and was acknowledged:
+    // 2 cores at 2.5 Gbit/s instead of 0.4.
+    rx[i].w[3] = kOwn | (awake ? 0 : 1u << 30);
   }
   static void interrupt(void *self) {   // MSI message = port number
     const Mmio &dbi = static_cast<Tc956x *>(self)->own.dbi;
@@ -151,7 +153,7 @@ class Tc956x {
     pcs(0x1f, 0x8001, (pcs(0x1f, 0x8001) & ~0xeu) | 4);
     pcs(0x1f, 0x8000, (pcs(0x1f, 0x8000) & ~0x204u) | (speed == 2500 ? 4 : 0));
     pcs(0x1f, 0, 0x100u | (speed == 100 ? 0x2000 : speed == 10 ? 0 : 0x40) | (speed == 2500 ? 0 : 0x1000));
-    mac(4, 0x3ff000c1);
+    mac(4, 0x3ff002c1);
     mac(0, macSelect << 29 | 0x10001);
     return true;
   }
@@ -160,7 +162,7 @@ class Tc956x {
     mac(0x220, 1u << kPhy);
     mac(0x200, kPhy << 16 | reg);
     mac(0x204, 1u << 22 | 3u << 16);
-    for (unsigned i = 0; i < 1000 && (mac(0x204) & 1u << 22); ++i) IODelay(2);
+    for (unsigned i = 0; i < 20 && (mac(0x204) & 1u << 22); ++i) IOSleep(1);
     return mac(0x204) & 0xffff;
   }
 
@@ -217,17 +219,18 @@ public:
     mac(0x3118, uint32_t(rings >> 32)); mac(0x311c, uint32_t(rings));
     mac(0x3130, kCount - 1); mac(0x3134, 3u << 24 | (kCount - 1));
     mac(0x3138, 0xc0c0);                                                  // receive only
+    mac(0x313c, 100);                                                     // about 0.25 ms from a packet without an interrupt of its own
     mac(0x1100, 0x007f000a);                                              // queues: 32 KiB, store and forward
     mac(0x1150, 0x000e000c); mac(0x1140, 0x007f00a0);
     mac(0xa0, 2);
-    mac(0x70, 0xffff0002); mac(0x90, 1);
+    mac(0x70, 0); mac(0x90, 1);                                           // no pause frames: a sleeping or hung board sends them without end, and the switch stalls for everybody
     mac(0x08, 1u << 4);                                                   // all multicast packets
     mac(0x300, 1u << 31 | address[4] | address[5] << 8);   // the address is latched by the write of the low part
     mac(0x304, address[0] | address[1] << 8 | address[2] << 16 | uint32_t(address[3]) << 24);
     mac(0xb4, 0);
     if (!attachInterrupt()) return false;
     mac(0x3108, 32u << 16 | kBuffer << 1 | 1);
-    mac(0x3104, 32u << 16 | 1);
+    mac(0x3104, 32u << 16 | 1u << 12 | 1);
     mac(0x312c, uint32_t(rings) + kCount * 16);
     sfr.w(kMsigen + 0xc, 1);
     sfr.w(kMsigen, 1u << 11);
@@ -258,28 +261,55 @@ public:
     IODelay(1000);
   }
 
-  bool full() const { return speed && ((tx[txAt].w[3] | tx[(txAt + 1) % kCount].w[3]) & kOwn); }   // one stays unused: a full ring looks empty to the DMA
-  bool send(mbuf_t packet) {
+  // A packet takes up to 35 descriptors. All are checked: the first one of a packet is released last. A full ring looks empty to the DMA, so some stay unused.
+  bool full() const {
+    for (uint32_t i = 0; speed && i < 40; ++i) if (tx[(txAt + i) % kCount].w[3] & kOwn) return true;
+    return false;
+  }
+  bool send(mbuf_t packet, bool checksum) {
     const size_t bytes = mbuf_pkthdr_len(packet);
-    if (!speed || bytes > kBuffer) return false;
+    mbuf_tso_request_flags_t tso = 0;
+    uint32_t size = 0;
+    mbuf_get_tso_requested(packet, &tso, &size);
+    if (!speed || bytes > (tso ? 0x10000 + 14 : kBuffer)) return false;
     IOLockLock(txLock);
-    Descriptor &d = tx[txAt];
     const bool free = !full();
     if (free) {
-      mbuf_copydata(packet, 0, bytes, data + (kCount + txAt) * uint64_t(kBuffer));
-      const uint64_t at = bufferAt(kCount + txAt);
-      d.w[0] = uint32_t(at); d.w[1] = uint32_t(at >> 32); d.w[2] = uint32_t(bytes);
+      uint32_t flags = uint32_t(bytes) | (checksum ? 3u << 16 : 0), head = kBuffer;
+      if (tso) {   // the MAC cuts the packet into segments; the first descriptor holds only the headers
+        uint8_t h[14 + 40 + 20];
+        mbuf_copydata(packet, 0, sizeof h, h);
+        const uint32_t at = 14 + (tso & MBUF_TSO_IPV6 ? 40 : (h[14] & 15) * 4), words = h[at + 12] >> 4;
+        head = at + words * 4;
+        flags = 1u << 18 | words << 19 | uint32_t(bytes - head);
+        if (size != mss) {
+          Descriptor &d = tx[txAt];
+          mss = size;
+          d.w[0] = 0; d.w[1] = 0; d.w[2] = size;
+          barrier();
+          d.w[3] = kOwn | 1u << 30 | 1u << 26;
+          txAt = (txAt + 1) % kCount;
+        }
+      }
+      Descriptor &first = tx[txAt];
+      for (size_t done = 0, part = min(size_t(head), bytes); done < bytes; done += part, part = min(size_t(kBuffer), bytes - done)) {
+        Descriptor &d = tx[txAt];
+        mbuf_copydata(packet, done, part, data + (kCount + txAt) * uint64_t(kBuffer));
+        const uint64_t at = bufferAt(kCount + txAt);
+        d.w[0] = uint32_t(at); d.w[1] = uint32_t(at >> 32); d.w[2] = uint32_t(part);
+        d.w[3] = (done ? kOwn : kFirst | flags) | (done + part == bytes ? kLast : 0);
+        txAt = (txAt + 1) % kCount;
+      }
       barrier();
-      d.w[3] = kOwn | kFirst | kLast | uint32_t(bytes);
+      first.w[3] = first.w[3] | kOwn;
       barrier();
-      txAt = (txAt + 1) % kCount;
       mac(0x3124, uint32_t(physical) + (kCount + txAt) * 16);
     }
     IOLockUnlock(txLock);
     return free;
   }
 
-  void receive(IOEthernetInterface *interface) {
+  void receive(IOEthernetInterface *interface, IONetworkController *controller) {
     mac(0x3160, mac(0x3160));
     uint32_t count = 0, packets = 0, octets = 0, errors = 0;
     for (; count < kCount && !(rx[rxAt].w[3] & kOwn); ++count) {
@@ -294,6 +324,11 @@ public:
         memcpy(to, data + rxAt * uint64_t(kBuffer), length);
         mbuf_setdata(packet, to, length);
         mbuf_pkthdr_setlen(packet, length);
+        using C = IONetworkController;
+        const uint32_t type = status >> 20 & 15;   // a wrong checksum sets the error bit
+        const uint32_t good = type == 1 ? C::kChecksumIP | C::kChecksumTCP : type == 2 ? C::kChecksumIP | C::kChecksumUDP :
+          type == 9 ? C::kChecksumTCPIPv6 : type == 10 ? C::kChecksumUDPIPv6 : 0;
+        if (good) controller->setChecksumResult(packet, C::kChecksumFamilyTCPIP, good, good);
         interface->inputPacket(packet, 0, IONetworkInterface::kInputOptionQueuePacket);
         ++packets; octets += uint32_t(length);
       } else ++errors;
@@ -334,7 +369,7 @@ class DragonEthernet : public IOEthernetController {
 
   static void receive(thread_call_param_t self, thread_call_param_t) {
     auto *n = static_cast<DragonEthernet *>(self);
-    n->chip.receive(n->enabled ? n->interface : nullptr);
+    n->chip.receive(n->enabled ? n->interface : nullptr, n);
   }
   static void watch(thread_call_param_t self, thread_call_param_t) {
     auto *n = static_cast<DragonEthernet *>(self);
@@ -353,7 +388,12 @@ public:
   bool isPresent() const { return present; }
   bool start(IOService *provider) override;
   // Waiting for IOBSD in the family's start can loop on our own provider; IOBSD already exists by now.
-  UInt32 getFeatures() const override { return kIONetworkFeatureNoBSDWait; }
+  UInt32 getFeatures() const override { return kIONetworkFeatureNoBSDWait | kIONetworkFeatureTSOIPv4 | kIONetworkFeatureTSOIPv6; }
+  IOReturn getChecksumSupport(UInt32 *mask, UInt32 family, bool) override {
+    if (family != kChecksumFamilyTCPIP) return kIOReturnUnsupported;
+    *mask = kChecksumIP | kChecksumTCP | kChecksumUDP | kChecksumTCPIPv6 | kChecksumUDPIPv6;
+    return kIOReturnSuccess;
+  }
   IOReturn getHardwareAddress(IOEthernetAddress *out) override { memcpy(out->bytes, address, sizeof(address)); return kIOReturnSuccess; }
   IOReturn enable(IONetworkInterface *i) override { enabled = true; linkChanged(); return i->startOutputThread(); }
   IOReturn disable(IONetworkInterface *i) override { i->stopOutputThread(); enabled = false; return kIOReturnSuccess; }
@@ -364,7 +404,9 @@ public:
     mbuf_t packet = nullptr;
     const IOReturn result = i->dequeueOutputPackets(1, &packet);
     if (result != kIOReturnSuccess || !packet) return result;
-    const bool ok = present && chip.send(packet);
+    UInt32 checksums = 0;
+    getChecksumDemand(packet, kChecksumFamilyTCPIP, &checksums);
+    const bool ok = present && chip.send(packet, checksums);
     freePacket(packet);
     ifnet_stat_increment_out(i->getIfnet(), ok, 0, !ok);
     return kIOReturnSuccess;

@@ -289,6 +289,18 @@ the system cannot create a key request (error -42966).
 - Tested: 5 cycles in a row, then Ethernet, Wi-Fi scanning, Bluetooth, sound, the headset microphone, the NVMe drive and Metal.
   With a USB-C monitor: once, through an adapter.
 
+## Ethernet
+
+- `DragonEthernet.cpp`. Under load (5 000 packets per second) received packets raise no interrupts of their own, only the timer of the MAC does, every
+  0.25 ms. With one for each packet the stack woke four threads and sent an acknowledgement nearly every time: 2 cores at 2.5 Gbit/s. Ping during
+  a 1 Gbit/s transfer grew from 0.36 to 0.58 ms.
+- The MAC also cuts TCP packets into segments (TSO) and handles checksums. It releases the first descriptor of such a packet last, so the ring is
+  free only when all the descriptors needed are.
+- We send no pause frames, Linux does. A board that sleeps or hangs takes no packets and would repeat them without end: in a test another device on
+  the same switch lost 40 % of its packets.
+- Tested: TCP and UDP, IPv4 and IPv6, fragments, 2 GB with a checksum both ways at once, sleep under traffic. Not tested: VLANs, links slower than
+  2.5 Gbit/s with this version, both ports at once.
+
 ## Wi-Fi
 
 - A MediaTek MT7922 module (AMD RZ616) in the M.2 E-key slot: PCIe 4 `0x1c00000`, DBI `0x30000000`, SPI 141 (MSI). Its Bluetooth half is on

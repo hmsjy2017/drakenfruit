@@ -77,8 +77,10 @@ iperf3 for 8 seconds, the 2.5 GbE port against another machine on the same netwo
 | Receive, Mbit/s | 2 348 | 2 348 |
 | Send, Mbit/s | 2 339 | 2 347 |
 | Both ways at once, receive + send, Mbit/s | 2 343 + 2 331 | 2 332 + 2 341 |
-| CPU time of iperf3, receive / send, % of one core | 70 / 5 | 13 / 6 |
+| CPU, receive / send, % of one core | 36 / 39 | 42 / 34 |
 | Ping, average, ms (lower is better) | 0.8 | 2.0 |
+
+CPU was measured on 1 January 2027 with v0.5.1, average of three runs: `kernel_task` and iperf3 in macOS, the whole system in Linux. v0.5.0 needed 205 / 54.
 
 ## Video
 
@@ -121,7 +123,8 @@ Encoding as fast as possible, frames per second, the second of two runs, with v0
 | HEVC 4K, 40 Mbit/s | 166 | 156 | 3 |
 | HEVC 10 bits 1080p, 8 Mbit/s | 579 | not measured | not measured |
 
-- The frames were in memory before the start, 1 800 in 1080p and 600 in 4K. Linux (GStreamer) also copies each of them, macOS does not. The CPU encoder ran
+- The frames were in memory before the start, 1 800 in 1080p and 600 in 4K. Linux (GStreamer) also copies each of them, macOS does not. Its time includes the start
+  of GStreamer, a few percent of these short runs. The CPU encoder ran
   once with fewer frames and is the one of macOS.
 - H.264 on 90 frames of the 1080p clip: PSNR of luma 40.2 dB at 8.0 Mbit/s, the CPU encoder of macOS gives 40.6 dB at 8.6 Mbit/s.
 
