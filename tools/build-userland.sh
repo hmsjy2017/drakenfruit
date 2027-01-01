@@ -1,5 +1,5 @@
 #!/bin/bash
-# The programs that run inside macOS: two Metal plug-ins for Adreno 690, CoreAudio plug-in, Wi-Fi and Bluetooth daemons, stand-in for
+# The programs that run inside macOS: two Metal plug-ins for Adreno 690, CoreAudio plug-in, video decoder plug-in, Wi-Fi and Bluetooth daemons, stand-in for
 # daemons that must not run. Only on an Apple silicon Mac with Xcode or its command line tools; everybody else takes the result
 # from the releases (tools/build.sh does it by itself).
 # Needs ninja, bison 3.7+, flex, glslang, cmake, pkg-config, python3 (brew or conda-forge)
@@ -23,13 +23,14 @@ rm -rf "$NATIVE"; mkdir -p "$NATIVE"; python3 scripts/build-native-metal-plugin.
   --out "$NATIVE/NativeAdrenoMetal.bundle"
 hash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 python3 scripts/absent-service/build.py "$WORK/absent" macos27 --pagesize 16384
-python3 "$ROOT/tools/make-plugin-trust.py" "$PLUGIN" "$OUT/userland.trust" $("$ROOT/tools/build-audio.sh") $("$ROOT/tools/build-wifi.sh") $("$ROOT/tools/build-bluetooth.sh") \
+python3 "$ROOT/tools/make-plugin-trust.py" "$PLUGIN" "$OUT/userland.trust" $("$ROOT/tools/build-audio.sh") $("$ROOT/tools/build-wifi.sh") $("$ROOT/tools/build-bluetooth.sh") $("$ROOT/tools/build-video.sh") \
   $(hash "$WORK/absent/bin/unixnu-absentd") $(hash "$NATIVE/NativeAdrenoMetal.bundle")
 rm -f "$OUT"/*.addon
 addon() {   # addon NAME PLUGIN-DIRECTORY
   ADRENO_PLUGIN_DIR=$2 python3 scripts/make-gpu-addon.py --publish --no-daemon --allow-no-shader-cache --prefix GPUBundles "$OUT/$1.addon"
   python3 scripts/addon-add-dir.py "$OUT/$1.addon" "$OUT/$1.addon" Library/Audio/Plug-Ins/HAL/DragonAudio.driver "$WORK/DragonAudio.driver" \
     bin "$WORK/keys/bin" Library/LaunchDaemons "$WORK/keys/daemon" bin "$WORK/absent/bin" bin "$WORK/wifi/bin" Library/LaunchDaemons "$WORK/wifi/daemon" \
-    bin "$WORK/bluetooth/own" sbin "$WORK/bluetooth/sbin" lib "$WORK/bluetooth/lib" Library/LaunchDaemons "$WORK/bluetooth/daemon"
+    bin "$WORK/bluetooth/own" sbin "$WORK/bluetooth/sbin" lib "$WORK/bluetooth/lib" Library/LaunchDaemons "$WORK/bluetooth/daemon" \
+    video/DragonVideo.bundle "$WORK/video/DragonVideo.bundle"
 }
 addon userland "$PLUGIN"; addon native "$NATIVE"

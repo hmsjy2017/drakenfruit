@@ -198,39 +198,46 @@ uint32_t arcVote(const QcomRpmhResource &first, const QcomRpmhResource &second, 
     return uint32_t(first.levels[a]) << 16 | b << 8 | a;
 }
 // Full speed of DDR and the system cache: without a vote from the CPU the AOP keeps it low (copying is half as fast as in Linux).
-void memoryVote(const uint32_t (&address)[3])
+void vote(const uint32_t *address, const uint32_t *value, unsigned commands)
 {
-    const uint32_t value[3] = {0x6fffffff, 0x6fffffff, 0x60000000 | 8u << 14 | 8};   // MC0 and SH0 at maximum, ACV: mask 8
     auto rsc = mapPhys(0x18220000, 0x10000, kIOMapInhibitCache);
     if (!rsc) return;
     volatile uint32_t *drv = reinterpret_cast<volatile uint32_t *>(rsc->getVirtualAddress()), *tcs = drv + 0xd00 / 4;
     const QcomRscLayout l = qcom_rsc_layout(drv[0]);
     QcomRpmhWrite w[32];
-    const unsigned count = qcom_rpmh_active_request(&l, 0, address, value, 3, w, 32);
+    const unsigned count = qcom_rpmh_active_request(&l, 0, address, value, commands, w, 32);
     for (unsigned i = 0; i < count; ++i) {tcs[w[i].offset / 4] = w[i].value; __asm__ volatile("dsb sy");}
     unsigned us = 0;
     for (; us < 10000 && !(tcs[l.irq_status / 4] & 1); us += 10) IODelay(10);
-    LOG("memory: full speed, DRV %x, %u entries, reply %x in %u us\n", drv[0], count, tcs[l.irq_status / 4], us);
+    if (us >= 10000) LOG("no reply to the vote for %x, DRV %x\n", address[0], drv[0]);
     for (unsigned i = 0, n = qcom_rpmh_finish(&l, 0, w, 32); i < n; ++i) tcs[w[i].offset / 4] = w[i].value;
+}
+
+// Finds resources in the command database of the power controller.
+bool resources(const char *const *names, QcomRpmhResource *out, unsigned count)
+{
+    auto map = mapPhys(kCmdDbPhys, kCmdDbBytes, kIOMapInhibitCache);
+    uint8_t *db = map ? static_cast<uint8_t *>(IOMallocData(kCmdDbBytes)) : nullptr;
+    if (!db) return false;
+    const volatile uint32_t *from = reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress());
+    for (size_t i = 0; i < kCmdDbBytes / 4; ++i) reinterpret_cast<uint32_t *>(db)[i] = from[i];
+    int bad = 0;
+    for (unsigned i = 0; i < count; ++i) bad |= qcom_cmd_db_find(db, kCmdDbBytes, names[i], out + i);
+    IOFreeData(db, kCmdDbBytes);
+    if (bad) LOG("cmd-db not parsed\n");
+    return !bad;
 }
 
 bool votes()
 {
     static const uint32_t gpuOpp[][2] = {{0, 0}, {270, 0x40}, {410, 0x80}, {500, 0xc0}, {547, 0xe0}, {606, 0x100}, {640, 0x140},
         {655, 0x180}, {690, 0x1a0}}, gmuOpp[][2] = {{0, 0}, {200, 0x30}, {500, 0x80}};
-    auto map = mapPhys(kCmdDbPhys, kCmdDbBytes, kIOMapInhibitCache);
-    uint8_t *db = map ? static_cast<uint8_t *>(IOMallocData(kCmdDbBytes)) : nullptr;
-    if (!db) return false;
-    const volatile uint32_t *from = reinterpret_cast<const volatile uint32_t *>(map->getVirtualAddress());
-    for (size_t i = 0; i < kCmdDbBytes / 4; ++i) reinterpret_cast<uint32_t *>(db)[i] = from[i];
-    QcomRpmhResource gfx, mx, cx, mc0, sh0, acv, cn0;
-    int bad = 0;
-    const struct {const char *name; QcomRpmhResource *out;} names[] = {{"gfx.lvl", &gfx}, {"mx.lvl", &mx}, {"cx.lvl", &cx}, {"MC0", &mc0},
-        {"SH0", &sh0}, {"ACV", &acv}, {"CN0", &cn0}};
-    for (const auto &n : names) bad |= qcom_cmd_db_find(db, kCmdDbBytes, n.name, n.out);
-    IOFreeData(db, kCmdDbBytes);
-    if (bad) {LOG("cmd-db not parsed\n"); return false;}
-    memoryVote({mc0.address, sh0.address, acv.address});
+    static const char *const names[] = {"gfx.lvl", "mx.lvl", "cx.lvl", "MC0", "SH0", "ACV", "CN0"};
+    QcomRpmhResource found[7];
+    if (!resources(names, found, 7)) return false;
+    const QcomRpmhResource &gfx = found[0], &mx = found[1], &cx = found[2], &mc0 = found[3], &sh0 = found[4], &acv = found[5], &cn0 = found[6];
+    const uint32_t memory[3] = {mc0.address, sh0.address, acv.address}, full[3] = {0x6fffffff, 0x6fffffff, 0x60000000 | 8u << 14 | 8};
+    vote(memory, full, 3);                            // MC0 and SH0 at maximum, ACV: mask 8
     AdrenoHfiStartupConfig &c = gStartup;
     c.gpu_count = sizeof gpuOpp / sizeof *gpuOpp;
     c.gmu_count = sizeof gmuOpp / sizeof *gmuOpp;
@@ -831,6 +838,19 @@ void start(void *, wait_result_t)
     thread_terminate(current_thread());
 }
 }  // namespace
+
+// For the video decoder (DragonVideo.cpp).
+extern "C" void sheng_scm_lock(void);
+extern "C" void sheng_scm_unlock(void);
+extern "C" int64_t dragon_scm(uint32_t service, uint32_t command, uint64_t info, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
+{
+    sheng_scm_lock();
+    const ScmResult r = scm(sip(service, command), info, a, b, c, d);
+    sheng_scm_unlock();
+    return r.status ? r.status : int64_t(r.value);
+}
+extern "C" bool dragon_rpmh_find(const char *const *names, QcomRpmhResource *out, unsigned count) {return resources(names, out, count);}
+extern "C" void dragon_rpmh_vote(const uint32_t *address, const uint32_t *value, unsigned count) {vote(address, value, count);}
 
 extern "C" void dragon_gpu_start(void)
 {

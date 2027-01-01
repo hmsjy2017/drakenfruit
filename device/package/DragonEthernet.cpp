@@ -441,6 +441,7 @@ extern "C" void sheng_adsp_probe(void);
 extern "C" void native_keystore_probe(void);
 extern "C" void sheng_fp_publish_platform_properties(void);
 extern "C" void dragon_audio_probe(void);
+extern "C" void dragon_video_probe(void);
 extern "C" void dragon_display_probe(void);
 extern "C" void dragon_wifi_probe(void);
 extern "C" void dragon_bluetooth_probe(void);
@@ -454,6 +455,7 @@ extern "C" void dragon_devices_probe(void)
   dragon_usb_probe();
   dragon_bluetooth_probe();
   dragon_wifi_probe();
+  dragon_video_probe();
   thread_t thread = nullptr;
   if (kernel_thread_start(startEthernet, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
 }

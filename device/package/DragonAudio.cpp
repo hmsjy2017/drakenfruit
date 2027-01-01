@@ -287,7 +287,7 @@ bool prepare(Output &o)
   const uint64_t physical = o.memory->getPhysicalSegment(DRAGON_AUDIO_RING, nullptr, kIOMemoryMapperNone);
   const uint32_t slot = uint32_t(&o - gOutputs + 1) % 4;
   o.address = slot << 30 | uint32_t(physical & 0x3fffffff);
-  gTable[slot] = (physical & ~0x3fffffffull) | 1ull << 10 | 3ull << 8 | 1ull << 6 | 1;
+  gTable[slot] = (physical & ~0x3fffffffull) | 3ull << 10 | 3ull << 8 | 1ull << 6 | 1;
   return true;
 }
 }

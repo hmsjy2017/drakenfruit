@@ -20,6 +20,7 @@ Measured on the board in Linux (Radxa OS based on Ubuntu 26.04, kernel 7.0.11-10
 | Ethernet | PCIe 3A `0x1c10000`, DBI `0x34000000`; Toshiba TC956x `1179:0220`, two functions for two ports, QCA8081 PHYs (MDIO 0x1c) |
 | Console | `ttyMSM0`: GENI UART `0x884000`, SPI 583, 115200 8N1 |
 | GPU | Adreno `0x3d00000`, GMU `0x3d6a000`, SMMU `0x3da0000`; SPI 300 (GPU), 305 (GMU) |
+| Video decoder | Iris (VPU 2.0) `0xaa00000`, clocks `0xabf0000`, SPI 174, SMMU streams 0x2a00 and 0x2a07 |
 | USB | DWC3 `0xa400000`, `0xa600000`, `0xa800000` |
 | CPU clocks | EPSS `0x18590000` (L3), `0x18591000` (A78C), `0x18592000` (X1C); the firmware keeps the maximum: 1689, 2438, 2995 MHz |
 | Memory bandwidth | RPMh votes through the apps RSC `0x18220000`+`0xd00`: MC0, SH0, ACV; copying is 1.5 times slower without them |
@@ -186,6 +187,31 @@ the system cannot create a key request (error -42966).
 - The physical size from the EDID must be reported, otherwise macOS takes the monitor for a TV and asks for the mode every time.
 - The display SMMU table has its own ASID and the TLB is flushed through its context. With a shared ASID there were stripes after
   reconnecting.
+
+## Video decoder
+
+- H.264 (8 bits), HEVC and VP9 (8 and 10 bits) up to 4K at 60 frames. The kernel driver `DragonVideo.cpp` powers the decoder, loads its firmware and passes
+  messages between it and processes; it follows Linux (`drivers/media/platform/qcom/iris`), values were traced there on this board. The rest is
+  `video/DragonVideo.c`, a VideoToolbox decoder plug-in: it turns samples into the messages of the firmware (HFI gen 2), gives it buffers of the
+  process and returns frames. What the decoder cannot do (interlaced H.264, H.264 with 10 bits) goes to the software decoder of macOS.
+- The firmware is the public `vpu20_p4_gen2_s6.mbn` from linux-firmware. It is signed: TrustZone checks it and starts it (PAS 9).
+- `/System/Library/Video/Plug-Ins` is the only directory the decoding service takes plug-ins from. Our directory is mounted over it, and the hash of the plug-in
+  is in the trust cache.
+- The plug-in is arm64e, and every pointer in its tables is signed with the code VideoToolbox expects there. The codes come from its
+  disassembly.
+- To macOS this board is a virtual machine, so VideoToolbox skips hardware decoders without `VTIsParavirtualized` in `Info.plist`.
+  Levels above 5.0 need `VTPerProfileDetails`.
+- Safari decodes in its GPU process, whose sandbox is opened for this driver (`NativeSandboxGrantProcess`); the driver itself turns away the other
+  processes of WebKit.
+- VP9 appears only in programs that call `VTRegisterSupplementalVideoDecoderIfAvailable`, as on a Mac.
+- Pages in the tables of the SMMU must be marked not global (bit 11). Without it a flush by ASID leaves them in the TLB, and the decoder
+  writes into memory that already belongs to another process. The tables of USB, sound and the display got it too.
+- Ports are stopped before a session is closed, otherwise the firmware fails. After a failure the decoder stays off until a restart and macOS decodes
+  in software: loading the firmware for the second time hangs the board. Linux does it with the same calls and the same clocks, the
+  difference was not found.
+- 1.5 seconds after the last video the decoder loses power; the firmware keeps its state in memory and continues from it.
+- Tested: frames match the software decoder bit by bit in all formats above, damaged files, five videos at once, killed processes, sleep in the
+  middle of a 4K video. Not tested: two monitors together with video, a board with 8 GB. There is no hardware encoder.
 
 ## ADSP and audio
 

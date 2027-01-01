@@ -88,5 +88,5 @@ iperf3 for 8 seconds, the 2.5 GbE port against another machine on the same netwo
 |---|---|---|
 | Idle desktop | 10 W | 8 W |
 | Full CPU and GPU load | up to 44 W (GPU at 547-690 MHz) | 43-45 W (GPU at 690 MHz, 8 cores) |
-| Asleep | 9 W | not measured |
+| Asleep | 6.7 W | not measured |
 | Shut down from the menu | 0 W | not measured |

@@ -110,7 +110,7 @@ uint32_t mapSlot(unsigned slot, IOMemoryDescriptor *memory)
     if (!physical || physical & 4095 || !run) return 0;
     for (IOByteCount end = IOMin(at + run, length); at < end; at += 4096, physical += 4096) {
       if (count == kSlotPages) return 0;
-      pages[count++] = physical | 1ull << 10 | 3ull << 8 | 1ull << 6 | 3;
+      pages[count++] = physical | 3ull << 10 | 3ull << 8 | 1ull << 6 | 3;
     }
   }
   bzero(pages + count, (kSlotPages - count) * 8);
@@ -1166,7 +1166,7 @@ uint32_t native_ufs_dpu_map(unsigned slot, const uint64_t *physical, unsigned co
   if (slot >= kAllSlots - kHdmiSlot || count > kSlotPages) return 0;
   slot += kHdmiSlot;
   uint64_t *pages = gPages + slot * kSlotPages;
-  for (unsigned i = 0; i < kSlotPages; ++i) pages[i] = i < count ? physical[i] | 1ull << 10 | 3ull << 8 | 1ull << 6 | 3 : 0;
+  for (unsigned i = 0; i < kSlotPages; ++i) pages[i] = i < count ? physical[i] | 3ull << 10 | 3ull << 8 | 1ull << 6 | 3 : 0;
   clean(pages, kSlotPages * 8);
   return dragon_smmu_stream(0, gTablePhysical) ? kIova + slot * kSlotPages * 4096 : 0;
 }
@@ -1222,7 +1222,7 @@ extern "C" void dragon_display_start(void)
   for (unsigned i = 0; i < 2 && !live; ++i) { choose(i); live = dragon_dp_live() && timing0(0) & 1 && gDpu[0x150f4 / 4] == 1u << gInterface; }
   if (live) dragon_dp_describe(&gInfo, &gSerial);
   gUp = live && readMode();
-  for (uint64_t i = 2; i < 64; ++i) gTable[i] = i << 30 | 1ull << 10 | 3ull << 8 | 1ull << 6 | 1;   // the UEFI buffer, mapped one to one
+  for (uint64_t i = 2; i < 64; ++i) gTable[i] = i << 30 | 3ull << 10 | 3ull << 8 | 1ull << 6 | 1;   // the UEFI buffer, mapped one to one
   gTable[1] = (gTablePhysical + 4096) | 3;
   for (unsigned i = 0; i < kAllSlots * kSlotPages / 512; ++i) gTable[512 + i] = (pagesPhysical + i * 4096) | 3;
   clean(gTable, 16384);

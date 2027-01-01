@@ -48,8 +48,9 @@ uint64_t *gTable;
 uint64_t gTablePhysical;
 bool gUserWake;
 
-// Every context has its own ASID (the bank number): it is all that tells TLB entries apart.
-struct Context { uint64_t table; volatile uint32_t *cb; uint32_t asid; } gContexts[8];
+// Every context has its own ASID (the bank number): it is all that tells TLB entries apart. It works only for pages marked not global
+// (bit 11): without it a flush leaves them in the TLB.
+struct Context { uint64_t table; volatile uint32_t *cb; uint32_t asid; } gContexts[12];
 bool flush(const Context &c)
 {
   c.cb[0x610 / 4] = c.asid;                                             // TLBIASID; the firmware does not perform a global flush
@@ -68,7 +69,7 @@ bool identity(volatile uint32_t *smmu, uint32_t stream, uint64_t table = 0)
     if (!memory || memory->prepare() != kIOReturnSuccess) return false;
     gTable = static_cast<uint64_t *>(memory->getBytesNoCopy());
     gTablePhysical = memory->getPhysicalSegment(0, nullptr, 0);
-    for (uint64_t i = 0; i < 512; ++i) gTable[i] = i >= 2 && i < 64 ? i << 30 | 1ull << 10 | 3ull << 8 | 1ull << 6 | 1 : 0;
+    for (uint64_t i = 0; i < 512; ++i) gTable[i] = i >= 2 && i < 64 ? i << 30 | 3ull << 10 | 3ull << 8 | 1ull << 6 | 1 : 0;
     for (unsigned i = 0; i < 512; i += 8) __asm__ volatile("dc cvac, %0" :: "r"(gTable + i) : "memory");
     barrier();
   }
@@ -96,7 +97,7 @@ bool identity(volatile uint32_t *smmu, uint32_t stream, uint64_t table = 0)
   cb[0x38 / 4] = 0xff; cb[0x3c / 4] = 0;                               // MAIR: WB
   barrier();
   static unsigned contexts;
-  Context &context = gContexts[__atomic_fetch_add(&contexts, 1, __ATOMIC_RELAXED) % 8];
+  Context &context = gContexts[__atomic_fetch_add(&contexts, 1, __ATOMIC_RELAXED) % 12];
   context = {table, cb, bank};
   flush(context);
   cb[0x58 / 4] = cb[0x58 / 4];
@@ -118,9 +119,16 @@ extern "C" bool dragon_smmu_stream(uint32_t stream, uint64_t table)
 {
   static volatile uint32_t *smmu;
   if (!smmu) smmu = map(kSmmu, 0x100000);
-  if (stream) return smmu && identity(smmu, stream, table);
-  for (const Context &c : gContexts) if (c.cb && c.table == table) return flush(c);
-  return false;
+  if (stream) {
+    static bool busy;                                                  // drivers start at the same time and would take the same bank
+    while (__atomic_exchange_n(&busy, true, __ATOMIC_ACQUIRE)) IOSleep(1);
+    const bool ok = smmu && identity(smmu, stream, table);
+    __atomic_store_n(&busy, false, __ATOMIC_RELEASE);
+    return ok;
+  }
+  bool ok = false;                                                     // the decoder has two streams with one table
+  for (const Context &c : gContexts) if (c.cb && c.table == table) ok = flush(c);
+  return ok;
 }
 
 // Controller provider: a register window and one interrupt.
@@ -235,7 +243,7 @@ OSDefineMetaClassAndStructors(DragonXhci, AppleUSBXHCI)
 
 static volatile uint32_t *gPortRegs[3];
 
-static void startPort(const Port &port, uint32_t number, volatile uint32_t *gcc, volatile uint32_t *smmu)
+static void startPort(const Port &port, uint32_t number, volatile uint32_t *gcc)
 {
   // Controller registers without power or clock hang the bus.
   const uint32_t gdsc = gcc[port.gdsc / 4], clock = gcc[port.masterClock / 4];
@@ -248,7 +256,7 @@ static void startPort(const Port &port, uint32_t number, volatile uint32_t *gcc,
         regs[0xc1a0 / 4], regs[0xc200 / 4], regs[0xc2c0 / 4], regs[cap / 4], regs[cap / 4 + 1]);
   regs[cap / 4] &= ~1u;                                                // stop it if UEFI left it running
   for (unsigned i = 0; i < 100 && !(regs[cap / 4 + 1] & 1); ++i) IODelay(1000);
-  if (!identity(smmu, port.stream)) { IOLog("DragonUsb%u: SMMU not configured\n", number); return; }
+  if (!dragon_smmu_stream(port.stream, 0)) { IOLog("DragonUsb%u: SMMU not configured\n", number); return; }
   rmw(regs + 0xc110 / 4, 3u << 12, 1u << 12);                          // GCTL: host
   rmw(regs + 0xc11c / 4, 0, 1u << 8 | 1u << 16 | 1u << 17);            // GUCTL1: no L1 and park mode
   const uint32_t ports2 = number ? 1 : 4, ports3 = number ? 1 : 2;
@@ -408,12 +416,12 @@ static void startUsb(void *, wait_result_t)
 {
   const OSReturn loaded = OSKextLoadKextWithIdentifier("com.apple.driver.usb.AppleUSBXHCI");
   void *handle = loaded == kOSReturnSuccess || loaded == kOSKextReturnStartStopError ? OSMetaClass::preModLoad(g_kernel_kmod_info.name) : nullptr;
-  volatile uint32_t *gcc = map(kGcc, 0x100000), *smmu = map(kSmmu, 0x100000);
+  volatile uint32_t *gcc = map(kGcc, 0x100000);
   if (!handle) IOLog("DragonUsb: AppleUSBXHCI 0x%x\n", loaded);
   else {
     dragon_usb_init();
     if (OSMetaClass::postModLoad(handle) != kOSReturnSuccess) IOLog("DragonUsb: postModLoad\n");
-    else if (gcc && smmu) for (uint32_t i = 0; i < sizeof(kPorts) / sizeof(kPorts[0]); ++i) if (enabled >> i & 1) startPort(kPorts[i], i, gcc, smmu);
+    else if (gcc) for (uint32_t i = 0; i < sizeof(kPorts) / sizeof(kPorts[0]); ++i) if (enabled >> i & 1) startPort(kPorts[i], i, gcc);
     wakeSources();
   }
   thread_terminate(current_thread());

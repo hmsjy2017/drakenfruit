@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>DragonVideo</string>
+<key>CFBundleIdentifier</key><string>dev.q8b.video</string>
+<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+<key>CFBundleName</key><string>DragonVideo</string>
+<key>CFBundlePackageType</key><string>BNDL</string>
+<key>CFBundleShortVersionString</key><string>1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundleSupportedPlatforms</key><array><string>MacOSX</string></array>
+<key>LSMinimumSystemVersion</key><string>27.0</string>
+<!-- macOS runs as a virtual machine here: it skips every hardware decoder without VTIsParavirtualized. Level 153 is 5.1: 4K at 60. -->
+<key>CMClassImplementations</key><array>
+<dict><key>CMClassID</key><string>com.apple.videotoolbox.videodecoder</string>
+<key>CMClassImplementationID</key><string>dev.q8b.video.h264</string>
+<key>CMClassImplementationName</key><string>Iris H.264 decoder</string>
+<key>CMClassImplementationVersion</key><integer>1</integer>
+<key>CMExecutableArchitectures</key><array><string>arm64e</string></array>
+<key>CMFactoryFunction</key><string>DragonVideoDecoderCreate</string>
+<key>CMManufacturer</key><string>Drakenfruit</string>
+<key>CMMatchingInfo</key><dict><key>VTCodecType</key><array><string>avc1</string><string>avc3</string></array><key>VTIsHardwareAccelerated</key><true/><key>VTIsParavirtualized</key><true/><key>VTRating</key><integer>500</integer></dict></dict>
+<dict><key>CMClassID</key><string>com.apple.videotoolbox.videodecoder</string>
+<key>CMClassImplementationID</key><string>dev.q8b.video.hevc</string>
+<key>CMClassImplementationName</key><string>Iris HEVC decoder</string>
+<key>CMClassImplementationVersion</key><integer>1</integer>
+<key>CMExecutableArchitectures</key><array><string>arm64e</string></array>
+<key>CMFactoryFunction</key><string>DragonVideoDecoderCreate</string>
+<key>CMManufacturer</key><string>Drakenfruit</string>
+<key>CMMatchingInfo</key><dict><key>VTCodecType</key><array><string>hvc1</string><string>hev1</string></array><key>VTIsHardwareAccelerated</key><true/><key>VTIsParavirtualized</key><true/><key>VTRating</key><integer>500</integer>
+<key>VTSupportedProfileArray</key><array><integer>1</integer><integer>2</integer><integer>3</integer></array>
+<key>VTPerProfileDetails</key><dict>
+<key>1</key><dict><key>VTIsHardwareAccelerated</key><true/><key>VTMaxDecodeLevel</key><integer>153</integer><key>VTMaxPlaybackLevel</key><integer>153</integer></dict>
+<key>2</key><dict><key>VTIsHardwareAccelerated</key><true/><key>VTMaxDecodeLevel</key><integer>153</integer><key>VTMaxPlaybackLevel</key><integer>153</integer></dict>
+<key>3</key><dict><key>VTIsHardwareAccelerated</key><true/><key>VTMaxDecodeLevel</key><integer>153</integer><key>VTMaxPlaybackLevel</key><integer>153</integer></dict></dict></dict></dict>
+<dict><key>CMClassID</key><string>com.apple.videotoolbox.videodecoder</string>
+<key>CMClassImplementationID</key><string>dev.q8b.video.vp9</string>
+<key>CMClassImplementationName</key><string>Iris VP9 decoder</string>
+<key>CMClassImplementationVersion</key><integer>1</integer>
+<key>CMExecutableArchitectures</key><array><string>arm64e</string></array>
+<key>CMFactoryFunction</key><string>DragonVideoDecoderCreate</string>
+<key>CMManufacturer</key><string>Drakenfruit</string>
+<key>CMMatchingInfo</key><dict><key>VTCodecType</key><string>vp09</string><key>VTIsHardwareAccelerated</key><true/><key>VTIsParavirtualized</key><true/><key>VTRating</key><integer>500</integer></dict></dict>
+</array>
+</dict></plist>

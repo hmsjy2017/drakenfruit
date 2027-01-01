@@ -613,9 +613,10 @@ input_objects.append(ADSP_OUT / 'WifiNet.late.o')
 compile_cpp(VENDOR / 'wifi/WifiAwdl.cpp', ADSP_OUT / 'WifiAwdl.o', ('-I', str(WIFI / 'include')))
 input_objects.append(ADSP_OUT / 'WifiAwdl.o')
 input_objects += [Path(line[4:]) for line in run(['python3', VENDOR.parents[1] / 'scripts/build-dragon-wifi.py', WIFI, OUT / 'wifi'], text=True).splitlines() if line.startswith('OBJ ')]
-compile_cpp(VENDOR.parents[1] / 'package/DragonAudio.cpp', ADSP_OUT / 'DragonAudio.o', adsp_flags)
-run(['llvm-objcopy', '--remove-section=__DATA,__mod_init_func', '--globalize-symbol=__GLOBAL__sub_I_DragonAudio.cpp', ADSP_OUT / 'DragonAudio.o', ADSP_OUT / 'DragonAudio.late.o'])
-input_objects.append(ADSP_OUT / 'DragonAudio.late.o')
+for name in ('DragonAudio', 'DragonVideo'):
+    compile_cpp(VENDOR.parents[1] / f'package/{name}.cpp', ADSP_OUT / f'{name}.o', adsp_flags)
+    run(['llvm-objcopy', '--remove-section=__DATA,__mod_init_func', f'--globalize-symbol=__GLOBAL__sub_I_{name}.cpp', ADSP_OUT / f'{name}.o', ADSP_OUT / f'{name}.late.o'])
+    input_objects.append(ADSP_OUT / f'{name}.late.o')
 # Second display: one more descendant of IOMobileFramebufferLegacy, bindings shared with the main one
 ext = OUT / 'DragonDisplay.o'
 compile_cpp(VENDOR.parents[1] / 'package/DragonDisplay.cpp', ext, ('-I', str(OUT), '-I', str(ROOT / 'drivers/GopFramebuffer'), '-I', str(VENDOR), *adsp_flags))
