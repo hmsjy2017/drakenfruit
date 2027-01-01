@@ -25,3 +25,4 @@ platform-sleep.patch
 preboot-name.patch
 surface-lock.patch
 library-apple-update.patch
+usr-local.patch

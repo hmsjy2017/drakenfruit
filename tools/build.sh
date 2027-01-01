@@ -81,10 +81,11 @@ payload)
   fi
   [ -f "$WORK/PlistFile.orig" ] ||
     echo "No system volume (SYSTEM=/path/to/the/root of this macOS build): no Bluetooth, and no user can be created" >&2
+  mkdir -p "$WORK/bin"; cp "$ROOT/tools/install-command-line-tools" "$WORK/bin/"
   # Trust caches of the three macOS volumes: without them AMFI does not let system programs run.
   run './unixnu ipsw fetch StaticTrustCache Cryptex1,SystemTrustCache Cryptex1,AppTrustCache AppleLogo
     cp /work/userland/'$ADDON'.addon /work/full.addon; set -- /work/userland/userland.trust
-    python3 scripts/addon-add-dir.py /work/full.addon /work/full.addon fw /work/fw
+    python3 scripts/addon-add-dir.py /work/full.addon /work/full.addon fw /work/fw usr/local/bin /work/bin
     if [ -f /work/PlistFile.orig ]; then
       rm -rf /work/bt; mkdir -p /work/bt/sbin /work/bt/od; python3 /work/resign.py --thin /work/bluetoothd.orig /work/bt/thin
       python3 /work/QcaBluetooth/tools/native_macos27.py /work/bt/thin --output /work/bt/patched

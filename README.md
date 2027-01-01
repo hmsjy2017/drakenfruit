@@ -34,6 +34,12 @@ connection, with 15 GB to download. For license reasons the kernel is compiled o
 > - Do not sign in with your main Apple Account, [it may get blocked](docs/install.md#apple-account).
 
 > [!TIP]
+> **Homebrew, `git` or a compiler?** They need Apple's Command Line Tools, and `xcode-select --install` does not work here. Run this in
+> Terminal instead ([why](docs/install.md#updates)):
+>
+>     sudo install-command-line-tools
+
+> [!TIP]
 > **Want Wi-Fi, Bluetooth and AirDrop?** The board comes without a wireless module. Put a **MediaTek MT7922** (also sold as **AMD RZ616**)
 > with antennas into its M.2 E-key slot: this port has drivers for it. No other module was tested.
 
@@ -49,7 +55,7 @@ connection, with 15 GB to download. For license reasons the kernel is compiled o
 - **Ports**: NVMe, USB, both Ethernet ports
 - **Wireless**, with the module above: Wi-Fi, Bluetooth, AirDrop both ways, location and the automatic time zone
 - **Apple Account** in the App Store and in System Settings, with iCloud Drive and Notes ([details](docs/install.md#apple-account))
-- **Sleep** from the Apple menu, by the power button and after idle time; a USB keyboard, a mouse or the power button wakes the board. It saves little: 9 W asleep
+- **Sleep** from the Apple menu, by the power button and after idle time; a USB keyboard, a mouse or the power button wakes the board. Asleep it takes 6.7 W and the fan stops
 - **Keychain**, on a software key store instead of the Secure Enclave
 
 **Costs more power than Linux** when idle: 10 W against 8 W. Under full load both take up to 45 W ([measurements](docs/benchmarks.md))

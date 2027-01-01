@@ -47,6 +47,13 @@ installation took 6 minutes on a fast connection.
 Do not update from System Settings: that would replace the system volumes with ones this kernel does not match, and macOS would not start.
 The kernel therefore refuses to run `softwareupdated`. Setup Assistant still asks about automatic updates; the answer changes nothing.
 
+`xcode-select --install` needs the same daemon: its window closes right after the license. To install the Command Line Tools (`git`, `clang`,
+`swiftc`, `python3`), run this in Terminal instead. It downloads the same packages from Apple:
+
+```
+sudo install-command-line-tools
+```
+
 To update, run the installer again and choose *Update*. Users, files, programs and settings stay, and so does the graphics driver: a system
 from before v0.2.0 stays on Metal through Vulkan until you choose *Native Metal*. The same way leads back.
 

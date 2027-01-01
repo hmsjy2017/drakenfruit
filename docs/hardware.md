@@ -65,7 +65,8 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
   that keeps running on a slow core to a fast one that became idle.
 - USB (DWC3) and network: rings are in normal memory, snooping is on; ASPM L1 on port 3A is off.
 - Shut Down and Restart in the Apple menu work (PSCI `SYSTEM_OFF` and `SYSTEM_RESET`): the board then takes 0 W and starts with a short
-  press of the button. With a USB-C monitor it was seen to start again by itself after Shut Down; the reason is not known yet.
+  press of the button. A USB-C monitor that supplies power starts it at
+  once, also when the monitor is plugged into a board that is off: no OS runs then, so this is the board itself. A USB drive does not.
 - System updates are blocked: the kernel does not run any program named `softwareupdated` (`deny-by-name.patch`, `deny-exec` in
   `device/board.toml`). An update would replace the system volume with one that this kernel does not match.
   `SoftwareUpdateNotificationManager` is blocked too: it announced a finished update after every start.

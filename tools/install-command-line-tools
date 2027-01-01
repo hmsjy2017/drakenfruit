@@ -1,0 +1,21 @@
+#!/bin/bash
+# Installs Apple's Command Line Tools on the running macOS. `xcode-select --install` cannot: it needs softwareupdated, which this kernel does
+# not run (docs/install.md, Updates). The packages are the same, from Apple's update catalog. In macOS it is in /usr/local/bin. Run as root.
+set -euo pipefail
+main() {
+  [ "$(uname)" = Darwin ] && [ "$(id -u)" = 0 ] || { echo "Run this in macOS with sudo" >&2; exit 1; }
+  dir=$(mktemp -d); trap 'rm -rf "$dir"' EXIT; cd "$dir"
+  echo "Looking for the newest version"
+  curl -fsSL --retry 4 https://swscan.apple.com/content/catalogs/others/index-27-26-15-14-13-12-10.16-10.15-10.14-10.13-10.12-10.11-10.10-10.9-mountainlion-lion-snowleopard-leopard.merged-1.sucatalog -o catalog
+  # A product lists its packages first, then its date. The *_Remove_* packages only delete old SDKs.
+  urls=$(awk -F'[<>]' '/CLTools_[^\/]*\.pkg</ && !/_Remove_/ { u = u $3 "\n" }
+    /<key>PostDate</ { getline; if (u != "" && $3 > best) { best = $3; urls = u } u = "" } END { printf "%s", urls }' catalog)
+  [ -n "$urls" ] || { echo "No Command Line Tools in Apple's catalog" >&2; exit 1; }
+  echo "Downloading about 500 MB"
+  xargs -n1 -P3 curl -fsSLO --retry 4 <<< "$urls"
+  for p in *.pkg; do pkgutil --check-signature "$p" | grep "Status: signed Apple Software" > /dev/null || { echo "$p is not signed by Apple" >&2; exit 1; }; done
+  echo "Installing, this takes about five minutes"
+  for p in *.pkg; do installer -pkg "$p" -target / < /dev/null > log || { cat log >&2; exit 1; }; echo "  ${p%.pkg}"; done
+  echo "Done: $(xcode-select -p)"
+}
+main

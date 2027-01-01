@@ -1,0 +1,22 @@
+The files that come with the kernel may also go to /usr/local (install-command-line-tools).
+
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8682,7 +8682,7 @@
+ {
+ 	char parent[192];
+ 	strlcpy(parent, path, sizeof(parent));
+-	for (size_t i = sizeof("/private/var/ngpu") - 1; parent[i]; ++i) {
++	for (size_t i = sizeof("/usr/local") - 1; parent[i]; ++i) {
+ 		if (parent[i] != '/') {
+ 			continue;
+ 		}
+@@ -8912,7 +8912,7 @@
+ 		 * replaced on a later boot. */
+ 		const bool bundle_file = !strncmp(name, "GPUBundles/", sizeof("GPUBundles/") - 1);
+ 		const bool library_file = bundle_file || !strncmp(name, "Library/", sizeof("Library/") - 1) ||
+-		    !strncmp(name, "Applications/", sizeof("Applications/") - 1);
++		    !strncmp(name, "Applications/", sizeof("Applications/") - 1) || !strncmp(name, "usr/local/", sizeof("usr/local/") - 1);
+ 		snprintf(path, sizeof(path), bundle_file ? "/Library/%s" : library_file ? "/%s" : "/private/var/ngpu/%s", name);
+ 		vfs_context_t file_ctx = library_file ? vfs_context_kernel() : ctx;
+ #else
