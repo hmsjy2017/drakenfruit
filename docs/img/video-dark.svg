@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 284" width="800" height="284" role="img" aria-label="Hardware video decoding, longer is better" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14">
+<text x="0" y="20" font-size="16" font-weight="600" fill="#efefef">Hardware video decoding, longer is better</text>
+<rect x="270" y="31" width="10" height="10" rx="2" fill="#338ced"/><text x="286" y="40" font-size="13" fill="#9c9c9c">macOS</text>
+<rect x="346" y="31" width="10" height="10" rx="2" fill="#e76624"/><text x="362" y="40" font-size="13" fill="#9c9c9c">Linux</text>
+<text x="256" y="75" text-anchor="end" fill="#efefef">H.264 1080p</text>
+<path d="M270 58h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#338ced"/>
+<text x="678.0" y="68" font-size="12" fill="#9c9c9c">675 fps</text>
+<path d="M270 71h335.0q4 0 4 4v3q0 4 -4 4h-335.0z" fill="#e76624"/>
+<text x="617.0" y="81" font-size="12" fill="#9c9c9c">572 fps</text>
+<path d="M269.5 55v30" stroke="#474747"/>
+<text x="256" y="119" text-anchor="end" fill="#efefef">H.264 4K</text>
+<path d="M270 102h324.1q4 0 4 4v3q0 4 -4 4h-324.1z" fill="#338ced"/>
+<text x="606.1" y="112" font-size="12" fill="#9c9c9c">137 fps</text>
+<path d="M270 115h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#e76624"/>
+<text x="678.0" y="125" font-size="12" fill="#9c9c9c">167 fps</text>
+<path d="M269.5 99v30" stroke="#474747"/>
+<text x="256" y="163" text-anchor="end" fill="#efefef">HEVC 10 bits 1080p</text>
+<path d="M270 146h378.1q4 0 4 4v3q0 4 -4 4h-378.1z" fill="#338ced"/>
+<text x="660.1" y="156" font-size="12" fill="#9c9c9c">726 fps</text>
+<path d="M270 159h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#e76624"/>
+<text x="678.0" y="169" font-size="12" fill="#9c9c9c">760 fps</text>
+<path d="M269.5 143v30" stroke="#474747"/>
+<text x="256" y="207" text-anchor="end" fill="#efefef">HEVC 10 bits 4K</text>
+<path d="M270 190h342.3q4 0 4 4v3q0 4 -4 4h-342.3z" fill="#338ced"/>
+<text x="624.3" y="200" font-size="12" fill="#9c9c9c">213 fps</text>
+<path d="M270 203h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#e76624"/>
+<text x="678.0" y="213" font-size="12" fill="#9c9c9c">246 fps</text>
+<path d="M269.5 187v30" stroke="#474747"/>
+<text x="256" y="251" text-anchor="end" fill="#efefef">VP9 4K</text>
+<path d="M270 234h360.7q4 0 4 4v3q0 4 -4 4h-360.7z" fill="#338ced"/>
+<text x="642.7" y="244" font-size="12" fill="#9c9c9c">227 fps</text>
+<path d="M270 247h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#e76624"/>
+<text x="678.0" y="257" font-size="12" fill="#9c9c9c">249 fps</text>
+<path d="M269.5 231v30" stroke="#474747"/>
+</svg>

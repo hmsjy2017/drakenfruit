@@ -80,13 +80,42 @@ iperf3 for 8 seconds, the 2.5 GbE port against another machine on the same netwo
 | CPU time of iperf3, receive / send, % of one core | 70 / 5 | 13 / 6 |
 | Ping, average, ms (lower is better) | 0.8 | 2.0 |
 
+## Video
+
+1 January 2027, macOS 27.3.1 with v0.4.0, clips at 60 fps. Decoding as fast as possible, frames per second, the second of two runs:
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="img/video-dark.svg"><img src="img/video-light.svg" alt="Hardware decoding, macOS against Linux; the numbers are in the table below"></picture>
+
+| Clip | macOS, hardware | Linux, hardware | macOS, CPU | Linux, CPU |
+|---|---|---|---|---|
+| H.264 1080p | 675 | 572 | 293 | about 1 400 |
+| H.264 4K | 137 | 167 | 35 | 289 |
+| HEVC 10 bits 1080p | 726 | 760 | 651 | 630 |
+| HEVC 10 bits 4K | 213 | 246 | 157 | 158 |
+| VP9 4K | 227 | 249 | not measured | 322 |
+
+Playing in a browser window at 1080p over HDMI, Safari against Firefox 140 ESR (which also uses the decoder), average of 50 seconds:
+
+| Clip | macOS, hardware | macOS, CPU | Linux, hardware |
+|---|---|---|---|
+| Nothing plays | 10.4 W | 10.4 W | 6.6 W |
+| H.264 1080p | 12.4 W, CPU 2.8 % | 13.4 W, CPU 5.2 % | 8.5 W, CPU 7.6 % |
+| VP9 4K | 13.2 W, CPU 2.8 % | 17.8 W, CPU 25 % | 9.0 W, CPU 8.8 % |
+| HEVC 10 bits 4K | 14.3 W, CPU 3.7 % | Safari does not play it | 9.5 W, CPU 8.6 % |
+
+- CPU is the share of all 8 cores. macOS does not show kernel time here, so its numbers are a little too low.
+- macOS dropped at most 4 of 3 000 frames. Firefox dropped 197 of 2 295 in the H.264 clip and up to 8 in the others.
+- Linux decodes through V4L2 (GStreamer) in hardware and through ffmpeg with 8 threads on the CPU. Its decoder may run at up to 560 MHz, ours stays at
+  444 MHz, which is enough for 4K at 60 fps.
+- macOS with hardware was played twice, the rest once. The first video does not change the idle power.
+
 ## Power from the wall
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="img/power-dark.svg"><img src="img/power-light.svg" alt="Power, macOS against Linux; the numbers are in the table below"></picture>
 
 | Mode | macOS | Linux |
 |---|---|---|
-| Idle desktop | 10 W | 8 W |
+| Idle desktop | 10 W | 8 W (6.6 W from a microSD card on 1 January 2027) |
 | Full CPU and GPU load | up to 44 W (GPU at 547-690 MHz) | 43-45 W (GPU at 690 MHz, 8 cores) |
 | Asleep | 6.7 W | not measured |
 | Shut down from the menu | 0 W | not measured |

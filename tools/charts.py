@@ -18,6 +18,9 @@ CHARTS = {
         ('Random read, 16 KiB, 1 thread', 'IOPS', 9817, 12528), ('Random read, 16 KiB, 8 threads', 'IOPS', 60683, 57185),
         ('Random write, 4 KiB, 1 thread', 'IOPS', 6073, 51470), ('Random write, 4 KiB, 8 threads', 'IOPS', 23410, 231619),
         ('Random write, 16 KiB, 1 thread', 'IOPS', 32123, 42859), ('Random write, 16 KiB, 8 threads', 'IOPS', 73483, 87195)]),
+    'video': ('Hardware video decoding, longer is better', [
+        ('H.264 1080p', 'fps', 675, 572), ('H.264 4K', 'fps', 137, 167), ('HEVC 10 bits 1080p', 'fps', 726, 760),
+        ('HEVC 10 bits 4K', 'fps', 213, 246), ('VP9 4K', 'fps', 227, 249)]),
     'power': ('Power from the wall, shorter is better', [
         ('Idle desktop', 'W', 10, 8), ('Full CPU and GPU load, upper reading', 'W', 44, 45)]),
 }
