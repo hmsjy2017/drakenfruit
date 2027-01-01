@@ -262,6 +262,8 @@ the system cannot create a key request (error -42966).
 - The rest, measured by turning the same things off in Linux or macOS one by one: the GPU stays powered (0.7 W), cores wait in WFI and not in
   the PSCI state `0x40000004` (0.4 W; the core timer stops there and our XNU has no code for it), the Wi-Fi link never goes to L1 even when
   allowed, because the module stays awake (0.3 W). Otherwise the clocks that are on are the same as in Linux.
+- While nobody is logged in, `audiomxd` and `configd` take more than one core and 6 W at the login screen. This is a bug of macOS 27.3, Macs have it too
+  ([Apple forum](https://developer.apple.com/forums/thread/865453)). Logging in stops it.
 - Tried, with next to no effect: NVMe power states and ASPM (kept, as in Linux), lower votes for memory, buses and power rails, both UFS
   controllers off, idle USB 3 PHYs suspended.
 
