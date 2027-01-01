@@ -267,6 +267,9 @@ the system cannot create a key request (error -42966).
   the key is random, created on first start and kept on the Data volume. **So keys have no hardware protection.**
 - Some Apple services refuse to run in a virtual machine, while AMFI needs the `vmm-present` flag. `vmm-hide` in `board.toml` hides it from
   them.
+- `mediaanalysisd` is in `vmm-hide` because of the video wallpapers. It sharpens the still frame of some of them (Alaskan Jellies Dark, Barracuda
+  Battery) with a network; in a virtual machine that network runs on the CPU, fails to take the picture (`bind rgb_input error`) and returns
+  a black one as a success, so the desktop turned black. Without the flag the frame is shown.
 - Location by the Wi-Fi networks around, and the time zone set by it, need two things: `locationd` in `vmm-hide`, otherwise it believes there
   is no Wi-Fi, and driver event 15 after every scan (`WifiNet.cpp`), without which it does not take the list of networks.
   The zone was right seconds after turning it on; a clean installation from start to end was not tried since.
