@@ -1,5 +1,5 @@
 #!/bin/bash
-# The programs that run inside macOS: two Metal plug-ins for Adreno 690, CoreAudio plug-in, video decoder plug-in, Wi-Fi and Bluetooth daemons, stand-in for
+# The programs that run inside macOS: two Metal plug-ins for Adreno 690, CoreAudio plug-in, video plug-in, Wi-Fi and Bluetooth daemons, stand-in for
 # daemons that must not run. Only on an Apple silicon Mac with Xcode or its command line tools; everybody else takes the result
 # from the releases (tools/build.sh does it by itself).
 # Needs ninja, bison 3.7+, flex, glslang, cmake, pkg-config, python3 (brew or conda-forge)

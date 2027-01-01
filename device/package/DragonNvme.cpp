@@ -300,6 +300,9 @@ bool DragonNvme::setup(uint64_t bar)
     for (unsigned k = 1; k < kChunk / 4096; ++k) s.list[k - 1] = s.physical + k * 4096;
   }
   barrier();
+  if (const uint32_t express = pcie.capability(0x10)) {
+    pcie.config.update(express + 8, 1u << 11 | 0xf0000, 0);          // snoop for all accesses
+  }
   regs.w(0x24, (kDepth - 1) << 16 | (kDepth - 1));
   regs.w(0x28, static_cast<uint32_t>(admin.sqPhysical)); regs.w(0x2c, static_cast<uint32_t>(admin.sqPhysical >> 32));
   regs.w(0x30, static_cast<uint32_t>(admin.cqPhysical)); regs.w(0x34, static_cast<uint32_t>(admin.cqPhysical >> 32));
@@ -349,6 +352,7 @@ bool DragonNvme::setup(uint64_t bar)
     hostMemory = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task, IOOptionBits(kIODirectionInOut) | kIOMemoryPhysicallyContiguous, bytes, 0xfffffff000ull);
     if (!hostMemory) continue;
     bzero(hostMemory->getBytesNoCopy(), bytes);
+    hostMemory->performOperation(kIOMemoryIncoherentIOFlush, 0, bytes);   // zeros written back later would wipe parts of the map: reads return zeros
     auto *part = reinterpret_cast<volatile uint64_t *>(memory + 0x5000);
     part[0] = hostMemory->getPhysicalAddress(); part[1] = bytes >> 12;
     barrier();

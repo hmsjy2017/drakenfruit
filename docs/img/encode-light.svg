@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 240" width="800" height="240" role="img" aria-label="Hardware video encoding, longer is better" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="14">
+<text x="0" y="20" font-size="16" font-weight="600" fill="#191919">Hardware video encoding, longer is better</text>
+<rect x="270" y="31" width="10" height="10" rx="2" fill="#257de0"/><text x="286" y="40" font-size="13" fill="#666666">macOS</text>
+<rect x="346" y="31" width="10" height="10" rx="2" fill="#f47230"/><text x="362" y="40" font-size="13" fill="#666666">Linux</text>
+<text x="256" y="75" text-anchor="end" fill="#191919">H.264 1080p</text>
+<path d="M270 58h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#257de0"/>
+<text x="678.0" y="68" font-size="12" fill="#666666">611 fps</text>
+<path d="M270 71h365.2q4 0 4 4v3q0 4 -4 4h-365.2z" fill="#f47230"/>
+<text x="647.2" y="81" font-size="12" fill="#666666">564 fps</text>
+<path d="M269.5 55v30" stroke="#c2c2c2"/>
+<text x="256" y="119" text-anchor="end" fill="#191919">H.264 4K</text>
+<path d="M270 102h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#257de0"/>
+<text x="678.0" y="112" font-size="12" fill="#666666">164 fps</text>
+<path d="M270 115h374.0q4 0 4 4v3q0 4 -4 4h-374.0z" fill="#f47230"/>
+<text x="656.0" y="125" font-size="12" fill="#666666">155 fps</text>
+<path d="M269.5 99v30" stroke="#c2c2c2"/>
+<text x="256" y="163" text-anchor="end" fill="#191919">HEVC 1080p</text>
+<path d="M270 146h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#257de0"/>
+<text x="678.0" y="156" font-size="12" fill="#666666">585 fps</text>
+<path d="M270 159h374.1q4 0 4 4v3q0 4 -4 4h-374.1z" fill="#f47230"/>
+<text x="656.1" y="169" font-size="12" fill="#666666">553 fps</text>
+<path d="M269.5 143v30" stroke="#c2c2c2"/>
+<text x="256" y="207" text-anchor="end" fill="#191919">HEVC 4K</text>
+<path d="M270 190h396.0q4 0 4 4v3q0 4 -4 4h-396.0z" fill="#257de0"/>
+<text x="678.0" y="200" font-size="12" fill="#666666">166 fps</text>
+<path d="M270 203h371.9q4 0 4 4v3q0 4 -4 4h-371.9z" fill="#f47230"/>
+<text x="653.9" y="213" font-size="12" fill="#666666">156 fps</text>
+<path d="M269.5 187v30" stroke="#c2c2c2"/>
+</svg>

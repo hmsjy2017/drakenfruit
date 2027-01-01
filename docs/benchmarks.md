@@ -109,6 +109,22 @@ Playing in a browser window at 1080p over HDMI, Safari against Firefox 140 ESR (
   444 MHz, which is enough for 4K at 60 fps.
 - macOS with hardware was played twice, the rest once. The first video does not change the idle power.
 
+Encoding as fast as possible, frames per second, the second of two runs, with v0.5.0:
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="img/encode-dark.svg"><img src="img/encode-light.svg" alt="Hardware encoding, macOS against Linux; the numbers are in the table below"></picture>
+
+| Clip | macOS, hardware | Linux, hardware | macOS, CPU |
+|---|---|---|---|
+| H.264 1080p, 8 Mbit/s | 611 | 564 | 78 |
+| H.264 4K, 40 Mbit/s | 164 | 155 | 18 |
+| HEVC 1080p, 8 Mbit/s | 585 | 553 | 10 |
+| HEVC 4K, 40 Mbit/s | 166 | 156 | 3 |
+| HEVC 10 bits 1080p, 8 Mbit/s | 579 | not measured | not measured |
+
+- The frames were in memory before the start, 1 800 in 1080p and 600 in 4K. Linux (GStreamer) also copies each of them, macOS does not. The CPU encoder ran
+  once with fewer frames and is the one of macOS.
+- H.264 on 90 frames of the 1080p clip: PSNR of luma 40.2 dB at 8.0 Mbit/s, the CPU encoder of macOS gives 40.6 dB at 8.6 Mbit/s.
+
 ## Power from the wall
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="img/power-dark.svg"><img src="img/power-light.svg" alt="Power, macOS against Linux; the numbers are in the table below"></picture>

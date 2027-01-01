@@ -20,7 +20,7 @@ Measured on the board in Linux (Radxa OS based on Ubuntu 26.04, kernel 7.0.11-10
 | Ethernet | PCIe 3A `0x1c10000`, DBI `0x34000000`; Toshiba TC956x `1179:0220`, two functions for two ports, QCA8081 PHYs (MDIO 0x1c) |
 | Console | `ttyMSM0`: GENI UART `0x884000`, SPI 583, 115200 8N1 |
 | GPU | Adreno `0x3d00000`, GMU `0x3d6a000`, SMMU `0x3da0000`; SPI 300 (GPU), 305 (GMU) |
-| Video decoder | Iris (VPU 2.0) `0xaa00000`, clocks `0xabf0000`, SPI 174, SMMU streams 0x2a00 and 0x2a07 |
+| Video decoder and encoder | Iris (VPU 2.0) `0xaa00000`, clocks `0xabf0000`, SPI 174, SMMU streams 0x2a00 and 0x2a07 |
 | USB | DWC3 `0xa400000`, `0xa600000`, `0xa800000` |
 | CPU clocks | EPSS `0x18590000` (L3), `0x18591000` (A78C), `0x18592000` (X1C); the firmware keeps the maximum: 1689, 2438, 2995 MHz |
 | Memory bandwidth | RPMh votes through the apps RSC `0x18220000`+`0xd00`: MC0, SH0, ACV; copying is 1.5 times slower without them |
@@ -53,6 +53,9 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 - NVMe completes by interrupt (MSI, SPI 86 and 145) after a short time of polling; the drive reads and writes the memory of the request itself, PCIe is
   cache coherent. Two things made random reads faster, each measured alone: memory for a drive without its own DRAM (Host Memory Buffer,
   +36-60 % on 4 KiB) and interrupts on a fast core (`armcpu-spi-cpu=4`, +28 % with one thread).
+- PCIe devices may skip the CPU caches (No Snoop) if they are allowed to. A drive that keeps its block map in our memory then lost parts of it to zeros that the
+  CPU wrote back later: in one start of many, parts of system files read as zeros and the desktop never came up. Now it is not allowed, and the zeros are
+  flushed at once. The cause is a conclusion from the addresses, the failure did not come back to be measured.
 - Device memory is mapped write-combined: the kernel clears buffers with `dc zva`, which faults on uncached device memory.
 - `interrupts` properties in the DTS crash the kernel: IOKit looks for the interrupt parent by `AAPL,phandle`.
 - The kernel memory window, physmap, zones and compressor share 48 GiB of addresses, hence `window-auto=0`.
@@ -188,7 +191,7 @@ the system cannot create a key request (error -42966).
 - The display SMMU table has its own ASID and the TLB is flushed through its context. With a shared ASID there were stripes after
   reconnecting.
 
-## Video decoder
+## Video
 
 - H.264 (8 bits), HEVC and VP9 (8 and 10 bits) up to 4K at 60 frames. The kernel driver `DragonVideo.cpp` powers the decoder, loads its firmware and passes
   messages between it and processes; it follows Linux (`drivers/media/platform/qcom/iris`), values were traced there on this board. The rest is
@@ -211,7 +214,19 @@ the system cannot create a key request (error -42966).
   difference was not found.
 - 1.5 seconds after the last video the decoder loses power; the firmware keeps its state in memory and continues from it.
 - Tested: frames match the software decoder bit by bit in all formats above, damaged files, five videos at once, killed processes, sleep in the
-  middle of a 4K video. Not tested: two monitors together with video, a board with 8 GB. There is no hardware encoder.
+  middle of a 4K video. Not tested: two monitors together with video, a board with 8 GB.
+
+### Encoder
+
+- H.264 (8 bits) and HEVC (8 and 10 bits), from 128 pixels to 4K, in `video/DragonVideoEncoder.c` of the same plug-in. It reads frames straight from the
+  IOSurface of the program if rows are a multiple of 128 bytes, else from a copy. Other sizes, H.264 with 10 bits and HEVC with transparency are encoded by macOS
+  on the CPU. No B-frames.
+- With a variable bit rate the firmware gives a quarter more than asked, in Linux too, so it is asked for less. `ConstantBitRate`, and `RealTime` with
+  `DataRateLimits`, switch to a constant rate.
+- The low latency mode of VideoToolbox, which Safari needs for WebRTC, `MediaRecorder` and all of H.264, looks for encoders by the names of Apple's. Ours
+  are registered under these names (`Info.plist`).
+- Tested: pictures against the source, Safari (WebCodecs, `MediaRecorder`, WebRTC), screen recording, `avconvert`, nine encoders at once, two 4K videos decoded
+  while three were encoded, killed processes, sleep in the middle. Not tested: FaceTime and other apps with a camera.
 
 ## ADSP and audio
 

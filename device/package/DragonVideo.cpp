@@ -660,7 +660,7 @@ static void startVideo(void *, wait_result_t)
   auto *service = ok ? OSTypeAlloc(DragonVideo) : nullptr;
   if (service && service->init() && service->attach(IOService::getPlatform()) && service->start(IOService::getPlatform())) {
     service->setProperty("IOUserClientClass", "DragonVideoClient");
-    service->setProperty("NativeSandboxGrantProcess", "VTDecoderXPCService,com.apple.WebKit.GPU");
+    service->setProperty("NativeSandboxGrantProcess", "VTDecoderXPCService,VTEncoderXPCService,com.apple.WebKit.GPU");
     service->joinPower();
     service->registerService();
   }

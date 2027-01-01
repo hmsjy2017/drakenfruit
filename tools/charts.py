@@ -21,6 +21,8 @@ CHARTS = {
     'video': ('Hardware video decoding, longer is better', [
         ('H.264 1080p', 'fps', 675, 572), ('H.264 4K', 'fps', 137, 167), ('HEVC 10 bits 1080p', 'fps', 726, 760),
         ('HEVC 10 bits 4K', 'fps', 213, 246), ('VP9 4K', 'fps', 227, 249)]),
+    'encode': ('Hardware video encoding, longer is better', [
+        ('H.264 1080p', 'fps', 611, 564), ('H.264 4K', 'fps', 164, 155), ('HEVC 1080p', 'fps', 585, 553), ('HEVC 4K', 'fps', 166, 156)]),
     'power': ('Power from the wall, shorter is better', [
         ('Idle desktop', 'W', 10, 8), ('Full CPU and GPU load, upper reading', 'W', 44, 45)]),
 }
