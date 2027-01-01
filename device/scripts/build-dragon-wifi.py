@@ -73,6 +73,12 @@ for name in ('mmio util dma mac80211 eeprom tx agg-rx mcu scan channel mt76_conn
     jobs.append((mt76 / f'{name}.c', 'mt76_' + name.replace('/', '_'), ['-I', mt76]))
 jobs += [(f, 'dragon_' + f.stem, ['-I', mt76]) for f in sorted(here.glob('*.c'))]
 
+def compile_object(*args):
+    result = subprocess.run(['clang', '-c', *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if result.stdout:
+        sys.exit(result.stdout)
+    result.check_returncode()
+
 def compile_stack(jobs, prefix, include_dir):
     # Both stacks have their own mac80211, shim state and work queues.
     dest = out / prefix
@@ -82,8 +88,7 @@ def compile_stack(jobs, prefix, include_dir):
     if len(objects) != len(set(objects)): raise SystemExit(f'{prefix}: duplicate object name')
     def build(job):
         path, name, include = job
-        cmd = ['clang', '-c', *include, *stack_flags, path, '-o', dest / f'{name}.raw.o']
-        subprocess.run(cmd, check=True)
+        compile_object(*include, *stack_flags, path, '-o', dest / f'{name}.raw.o')
     with ThreadPoolExecutor(os.cpu_count()) as pool:
         list(pool.map(build, jobs))
     def symbols(flag):
@@ -105,5 +110,5 @@ for name in ('core hal hal_tx hal_rx wmi mac reg htc qmi dp dp_tx dp_rx debug ce
     jobs.append((ath / f'{name}.c', 'ath11k_' + name, ['-include', ath / 'q8b.h', '-I', ath]))
 compile_stack(jobs, 'ath11k', module / 'out/mhi-src')
 dispatch = out / 'dragon_wifi_dispatch.o'
-subprocess.run(['clang', '-c', *flags, here / 'dispatch/dispatch.c', '-o', dispatch], check=True)
+compile_object(*flags, here / 'dispatch/dispatch.c', '-o', dispatch)
 print('OBJ', dispatch)
