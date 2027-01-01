@@ -14,7 +14,7 @@
   With the ones that the regular Ubuntu needs, Armbian had no Ethernet.
 - **Internet**: 14 GB from Apple and about 1 GB from GitHub. Use a cable: the 7.3.6 kernel of Armbian has no driver for the MT7922.
 - **Power supply with a reserve.** Peaks reach 52 W; a 90 W one was used here.
-- **Optional: MediaTek MT7922** (also sold as AMD RZ616) in the M.2 E-key slot, with antennas. No other Wi-Fi module was tested.
+- **Optional: MediaTek MT7922** (also sold as AMD RZ616) in the M.2 E-key slot, with antennas. The Qualcomm NFA765 has [experimental Wi-Fi](hardware.md#nfa765-experimental-station-support) only.
 
 ### Regular Ubuntu
 

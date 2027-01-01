@@ -41,7 +41,8 @@ connection, with 15 GB to download. For license reasons the kernel is compiled o
 
 > [!TIP]
 > **Want Wi-Fi, Bluetooth and AirDrop?** The board comes without a wireless module. Put a **MediaTek MT7922** (also sold as **AMD RZ616**)
-> with antennas into its M.2 E-key slot: this port has drivers for it. No other module was tested.
+> with antennas into its M.2 E-key slot: this port has drivers for it. The **Qualcomm NFA765** (subsystem `105b:e0ce` only) has experimental Wi-Fi, without
+> Bluetooth and AirDrop. No other module was tested.
 
 ## Status
 

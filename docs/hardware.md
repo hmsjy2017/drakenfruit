@@ -300,9 +300,8 @@ Run the sources step before rebuilding the kernel and payload. The four Qualcomm
 `fw/q8b11/` alongside the MediaTek firmware. The linux-firmware hw2.0 directory supplies the files for
 this hw2.1 card. The board database is pinned separately to match the one used on hardware.
 
-The ath11k-only prototype was tested with `awdl=0 platform-sleep=0 wifi-hw-csum=0` on 26C91.
-Allow about 15 seconds for radio shutdown when management frames are pending. AWDL, Bluetooth and
-suspend/resume on NFA765 are unverified. The combined kernel still needs a boot test with each card.
+The combined kernel was tested on 26C91 with each card. NFA765, by its contributor: scanning, a 160 MHz network at
+5 GHz, traffic both ways, switching Wi-Fi off and on. AWDL and with it AirDrop, Bluetooth and sleep on NFA765 are unverified.
 
 ## AirDrop
 
