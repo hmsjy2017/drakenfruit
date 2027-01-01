@@ -5,4 +5,8 @@ cedd2d9326dafd5d14f509a8e77a49a8d4fe0571c8a8a34a16242bd41450b6b7 BT_RAM_CODE_MT7
 8acab7b417d9ebde89a1de9ae1e2c261d352fcab122e31ecd580cec9fe2ae5e7 ../fw-gpu/a660_gmu.bin https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/a660_gmu.bin?h=20260519
 d222f3fe290ef0516ee0ec43082596bad2df0fcbc2e0bbb26987623cef90cf76 ../fw-gpu/a660_sqe.fw https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/a660_sqe.fw?h=20260519
 d7b8cc648c2f020c0fb7770b2d844b40688e99fb541e45514533049611b34d5c ../fw-gpu/qcdxkmsuc8280.mbn https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/sc8280xp/LENOVO/21BX/qcdxkmsuc8280.mbn?h=20260519
+e12b23ddc4b8d2d2a10a651a5d6fdcd00f60fcae884d2cf5dad17627211fcdfd q8b11/amss.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/ath11k/WCN6855/hw2.0/amss.bin
+061e418bc98f5e0b49a1a9a670ec972bc2c69fffd516a484adf8b251ee2f1c6c q8b11/board-2.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20250410/ath11k/WCN6855/hw2.0/board-2.bin
+0c590881870d0e6e98fc7d393ce05690e09287933b1b535e935bf5d98b77713f q8b11/m3.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/ath11k/WCN6855/hw2.0/m3.bin
+e1b774b1feda4cab01f5a26089124059539fc31544ac34129dce45c8ff26d645 q8b11/regdb.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/ath11k/WCN6855/hw2.0/regdb.bin
 8d0931502da392529c4205226e8caf4ca1c8283c2a1b9e8c904c03442c617cb9 vpu20_p4_gen2_s6.mbn https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/vpu/vpu20_p4_gen2_s6.mbn?h=20261124

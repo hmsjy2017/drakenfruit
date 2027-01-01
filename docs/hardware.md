@@ -285,6 +285,25 @@ the system cannot create a key request (error -42966).
 - macOS sees the interface as AirPort (`vendor/sheng/wifi`); `wpa_supplicant` does scanning and keys (`wifi/`).
 - `airportd` waits for `wifip2pd` without a limit, and UniXNU forbids starting it by default. Hence `deny-exec` in `board.toml`.
 
+### NFA765 (experimental station support)
+
+The same kernel builds mt7921e and ath11k. The E-key slot is probed once before enabling interrupts.
+MediaTek `14c3:0616` and `14c3:7922` keep the 32 MiB DMA window and the existing AWDL path.
+Qualcomm `17cb:1103` is accepted only with subsystem `105b:e0ce` (WCN6855 hw2.1). It uses a 96 MiB DMA
+window, a 2 MiB BAR and MSI vectors set up by the PCI shim. Other IDs are left alone.
+
+The stacks have private copies of mac80211 and the shim. The board selects one through
+`device/wifi/dispatch`. On ath11k the channel update worker defers while a scan is pending, and socket
+requests run outside nested work dispatch. This lets the worker return before teardown tries to cancel it.
+
+Run the sources step before rebuilding the kernel and payload. The four Qualcomm files go in
+`fw/q8b11/` alongside the MediaTek firmware. The linux-firmware hw2.0 directory supplies the files for
+this hw2.1 card. The board database is pinned separately to match the one used on hardware.
+
+The ath11k-only prototype was tested with `awdl=0 platform-sleep=0 wifi-hw-csum=0` on 26C91.
+Allow about 15 seconds for radio shutdown when management frames are pending. AWDL, Bluetooth and
+suspend/resume on NFA765 are unverified. The combined kernel still needs a boot test with each card.
+
 ## AirDrop
 
 - AirDrop works over AWDL: `awdl0` is made by `vendor/sheng/wifi/WifiAwdl.cpp` on top of cfg80211 on the same MT7922. Tested both ways with a

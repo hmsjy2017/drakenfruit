@@ -52,7 +52,7 @@ sources)
     done
     echo "$BUILD" > "$mark"
   fi
-  mkdir -p "$WORK/fw" "$WORK/fw-gpu"; while read -r sum name url; do download "$sum" "$WORK/fw/$name" "$url"; done < "$ROOT/tools/firmware.txt"
+  mkdir -p "$WORK/fw/q8b11" "$WORK/fw-gpu"; while read -r sum name url; do download "$sum" "$WORK/fw/$name" "$url"; done < "$ROOT/tools/firmware.txt"
   run './unixnu defconfig --device /work/device dragon_q8b_macos_defconfig; ./unixnu fetch
     cd /work/Ath12kWifi; [ -d deps/linux/drivers/net/wireless/mediatek/mt76 ] || { bash tools/fetch-sources.sh; git -C deps/linux sparse-checkout add drivers/net/wireless/mediatek/mt76; }' ;;
 kernel)
