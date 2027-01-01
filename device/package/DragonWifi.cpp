@@ -16,6 +16,8 @@
 #include <sys/errno.h>
 
 extern "C" {
+vm_offset_t ml_io_map_unmappable(vm_offset_t, vm_size_t, unsigned);
+void ml_io_unmap(vm_offset_t, vm_size_t);
 IOReturn armcpu_spi_attach(uint32_t intid, bool edge, void (*handler)(void *), void *context, uint32_t *readback, uint64_t *router);
 int sheng_fw_open(const char *path, void **handle, uint64_t *size);
 int sheng_fw_read(void *handle, uint64_t offset, void *to, size_t length);
@@ -237,14 +239,35 @@ bool prepare()
   const uint64_t physical = memory->getPhysicalSegment(0, nullptr, kIOMemoryMapperNone);
   gMemory = static_cast<uint8_t *>(memory->getBytesNoCopy());
   gBlocks = static_cast<Block *>(IOMallocData(gBlockLimit * sizeof(Block)));
-  if (!physical || !gMemory || !gBlocks || !gBar.map(bar, gQualcomm ? 0x200000 : 0x100000)) {
+  auto releasePool = [memory] {
     if (gBlocks) IOFreeData(gBlocks, gBlockLimit * sizeof(Block));
     gBlocks = nullptr;
     gMemory = nullptr;
     memory->complete();
     memory->release();
+  };
+  constexpr size_t kQualcommBarBytes = 0x200000;
+  if (physical && gMemory && gBlocks) {
+    if (gQualcomm) gBar.base = ml_io_map_unmappable(bar, kQualcommBarBytes, 7 /* VM_WIMG_IO */);
+    else gBar.map(bar, 0x100000);
+  }
+  if (!physical || !gMemory || !gBlocks || !gBar.base) {
+    releasePool();
     IOLog("DragonWifi: DMA or BAR setup failed\n");
     return false;
+  }
+  if (gQualcomm) {
+    // ath11k requires an IRQ. Keep bus mastering off until it is attached.
+    gPcie.config.update(msi, 1u << 16, 0);
+    gPcie.dbi.w(0x830, ~0u);
+    gInterrupts = armcpu_spi_attach(kMsi, false, interrupt, nullptr, nullptr, nullptr) == kIOReturnSuccess;
+    if (!gInterrupts) {
+      ml_io_unmap(gBar.base, kQualcommBarBytes);
+      gBar.base = 0;
+      releasePool();
+      IOLog("DragonWifi: NFA765 IRQ attach failed\n");
+      return false;
+    }
   }
   gBlocks[0] = {0, gPoolBytes, false};
   gCount = 1;
@@ -253,17 +276,14 @@ bool prepare()
   inbound.w(0x14, uint32_t(physical)); inbound.w(0x18, uint32_t(physical >> 32));
   inbound.w(0x00, 0); inbound.w(0x04, 1u << 31);
   gPcie.dbi.w(0x820, kMsiAddress); gPcie.dbi.w(0x824, 0); gPcie.dbi.w(0x82c, 0); gPcie.dbi.w(0x830, ~0u); gPcie.dbi.w(0x828, ~0u);
-  if (gQualcomm) {
-    // nw_pci programs the message address and vector count during probe.
-    gPcie.config.update(msi, 1u << 16, 0);
-  } else {
+  if (!gQualcomm) {
     gPcie.config.w(msi + 4, kMsiAddress); gPcie.config.w(msi + 8, 0); gPcie.config.w(msi + 12, 0);
     gPcie.config.update(msi, 0x7 << 20, 1 << 16);
   }
   gPcie.config.update(0x04, 0, 0x406);
-  gInterrupts = armcpu_spi_attach(kMsi, false, interrupt, nullptr, nullptr, nullptr) == kIOReturnSuccess;
+  if (!gQualcomm) gInterrupts = armcpu_spi_attach(kMsi, false, interrupt, nullptr, nullptr, nullptr) == kIOReturnSuccess;
   IOLog("DragonWifi: %08x/%08x, memory %llx, window %x, MSI %08x, interrupt %d\n", id, gPcie.config.r(0x2c), physical, inbound.r(4), gPcie.config.r(msi), gInterrupts);
-  return !gQualcomm || gInterrupts;
+  return true;
 }
 
 void work(void *, wait_result_t)
