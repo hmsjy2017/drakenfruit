@@ -20,6 +20,13 @@ change('core.h', 'struct work_struct channel_update_work;', 'struct delayed_work
 for name, n in [('mac.c',2), ('core.c',1)]:
     change(name, 'cancel_work_sync(&ar->channel_update_work);', 'cancel_delayed_work_sync(&ar->channel_update_work);\n\tar->channel_wait_until = 0;', n)
 change('mac.c', 'INIT_WORK(&ar->channel_update_work,', 'INIT_DELAYED_WORK(&ar->channel_update_work,')
+change('mac.c', 'time_left = wait_event_timeout(ar->txmgmt_empty_waitq,', '''/* dev_close holds RTNL. The cooperative dispatcher defers ordinary work
+	 * under a mutex unless explicitly flushed. Submit queued management
+	 * frames before waiting for their WMI completions. */
+	if (!skb_queue_empty(&ar->wmi_mgmt_tx_queue) && !mutex_is_locked(&ar->conf_mutex))
+		flush_work(&ar->wmi_mgmt_tx_work);
+
+	time_left = wait_event_timeout(ar->txmgmt_empty_waitq,''')
 change('reg.c', 'queue_work(ar->ab->workqueue, &ar->channel_update_work);', 'queue_delayed_work(ar->ab->workqueue, &ar->channel_update_work, 0);')
 p = Path('out/ath11k/reg.c')
 s = p.read_text()
