@@ -1,6 +1,6 @@
 Memory above the managed span joins the memory outside it: the loader's runs that start past the span's end (a second DRAM bank) get
-addresses, per-page table entries and page numbers in the radix tree right behind those of the memory below the span. Both parts
-together keep the 4 GiB limit on the aperture's addresses.
+addresses, per-page table entries and page numbers in the radix tree right behind those of the memory below the span. The default aperture is 4 GiB.
+On 16 KiB pages a contiguous, aligned upper bank can expand it to at most 20 GiB, subject to available virtual space.
 
 --- a/osfmk/arm/pmap/pmap_data.h
 +++ b/osfmk/arm/pmap/pmap_data.h
@@ -151,39 +151,111 @@ together keep the 4 GiB limit on the aperture's addresses.
  
  	PE_parse_boot_argn("memory-outside", &wanted, sizeof(wanted));
  	if (!wanted || SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
-@@ -679,12 +682,17 @@
+@@ -678,17 +681,62 @@
+ 		reserved = NULL;
  		reserved_size = 0;
  	}
++	/* DarwinBoot sorts the runs and pads unused slots with zeroes. */
++	uint64_t previous_end = 0;
++	if (pairs_size % (2 * sizeof(uint64_t)) || pairs_size > ARM_VM_OUTSIDE_RANGES * 2 * sizeof(uint64_t)) {
++		return;
++	}
  	for (unsigned int i = 0; arm_vm_outside_pair(pairs, pairs_size, i, &base, &end); i++) {
 -		if (end <= base || base < gDramBase || end > gPhysBase || end - gDramBase > gDramSize) {
-+		if (end <= base || base < gDramBase || (base < above && (end > gPhysBase || end - gDramBase > gDramSize))) {
++		if (base == end) {
  			continue;
++		}
++		if (end < base || base < previous_end || end > (1ULL << 36)) {
++			arm_vm_outside_count = 0;
++			return;
++		}
++		previous_end = end;
++		if (base < gDramBase || (base < above && (end > gPhysBase || end - gDramBase > gDramSize))) {
++			continue;
++		}
++		/* Match the twig-aligned low PTOV limit before counting pages. */
++		if (base < above) {
++			end = MIN(end, gPhysBase & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK));
++			if (end <= base) {
++				continue;
++			}
  		}
  		arm_vm_outside_add(base, end, reserved, reserved_size, 0);
  	}
++	/* Do not bridge the gap between a tail of the main DRAM window and a separate bank. */
++	const bool separate = arm_vm_outside_count &&
++	    arm_vm_outside_table[arm_vm_outside_count - 1].base >= gDramBase + gDramSize;
++	unsigned int low_count = 0, kept = 0;
++#if __ARM_16K_PG__
++	bool contiguous = true;
++#endif
  	for (unsigned int i = 0; i < arm_vm_outside_count; i++) {
++		if (separate && arm_vm_outside_table[i].base >= above &&
++		    arm_vm_outside_table[i].base < gDramBase + gDramSize) {
++			continue;
++		}
++		arm_vm_outside_table[kept++] = arm_vm_outside_table[i];
 +		if (arm_vm_outside_table[i].base >= above) {
++#if __ARM_16K_PG__
++			if (upper_high && upper_high != arm_vm_outside_table[i].base) {
++				contiguous = false;
++			}
++#endif
 +			upper_low = MIN(upper_low, arm_vm_outside_table[i].base);
 +			upper_high = MAX(upper_high, arm_vm_outside_table[i].end);
 +			continue;
 +		}
++		low_count++;
  		low = MIN(low, arm_vm_outside_table[i].base);
  		high = MAX(high, arm_vm_outside_table[i].end);
  	}
-@@ -697,12 +705,19 @@
+-	if (arm_vm_outside_count == 0) {
++	arm_vm_outside_count = kept;
++	if (!low_count) {
++		arm_vm_outside_count = 0;
+ 		return;
+ 	}
+ 	low &= ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
+@@ -696,13 +744,44 @@
+ 	if (high > gPhysBase) {
  		high = gPhysBase & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
  	}
- 	/* The aperture's addresses for the span come out of the kernel's address space: no more than 4 GiB of it. */
+-	/* The aperture's addresses for the span come out of the kernel's address space: no more than 4 GiB of it. */
 -	if (high <= low || high - low > ((pmap_paddr_t)4 << 30)) {
 +	upper_low &= ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
 +	upper_high = (upper_high + ARM_TT_TWIG_OFFMASK) & ~((pmap_paddr_t)ARM_TT_TWIG_OFFMASK);
 +	if (upper_high == 0) {
 +		upper_high = upper_low = ~(pmap_paddr_t)0;
 +	}
-+	if (high <= low || high - low + (upper_high - upper_low) > ((pmap_paddr_t)4 << 30)) {
++	if (high <= low) {
  		arm_vm_outside_count = 0;
  		return;
  	}
++	const pmap_paddr_t below = high - low;
++	const pmap_paddr_t upper = upper_high - upper_low;
++	pmap_paddr_t limit = (pmap_paddr_t)4 << 30;
++#if __ARM_16K_PG__
++	/* The VA placement below leaves 4 GiB on each side. Only extend it for
++	 * one complete, twig-aligned run after removing reserved pages. */
++	if (separate && low_count < kept && contiguous &&
++	    arm_vm_outside_table[low_count].base == upper_low && arm_vm_outside_table[kept - 1].end == upper_high) {
++		const vm_map_address_t start = gVirtBase & ~((vm_map_address_t)ARM_TT_TWIG_OFFMASK);
++		const vm_map_address_t floor = VM_MIN_KERNEL_AND_KEXT_ADDRESS;
++		const vm_map_address_t guards = (vm_map_address_t)8 << 30;
++		if (start >= floor && start - floor >= guards) {
++			/* Cap page-table growth at the Q8B outside mapping budget. */
++			limit = MIN(start - floor - guards, (vm_map_address_t)20 << 30);
++		}
++	}
++#endif
++	if (below > limit || upper > limit - below) {
++		/* The loader sorts runs by address. Keep the low pages on their own. */
++		arm_vm_outside_count = below <= ((pmap_paddr_t)4 << 30) ? low_count : 0;
++		if (!arm_vm_outside_count) {
++			return;
++		}
++		upper_low = upper_high = ~(pmap_paddr_t)0;
++	}
  	arm_vm_outside_base = low;
  	arm_vm_outside_end = high;
 +	arm_vm_upper_base = upper_low;
@@ -191,7 +263,7 @@ together keep the 4 GiB limit on the aperture's addresses.
  }
  
  /* The runs of memory outside the span, in the order the loader listed them; false past the last. */
-@@ -2010,6 +2025,15 @@
+@@ -2010,6 +2089,15 @@
  		temp_ptov_table[ptov_index].va = arm_vm_outside_va;
  		temp_ptov_table[ptov_index].len = arm_vm_outside_end - arm_vm_outside_base;
  		++ptov_index;
@@ -207,7 +279,7 @@ together keep the 4 GiB limit on the aperture's addresses.
  	}
  
  	// Sort in descending order of segment length.  LUT traversal is linear, so largest (most likely used)
-@@ -2267,7 +2291,7 @@
+@@ -2267,7 +2355,7 @@
  		 * On 16 KiB pages an L1 entry spans 64 GiB (exceeding the kernel VA budget below the static region),
  		 * so align to 32 MiB twig boundaries instead.
  		 */
