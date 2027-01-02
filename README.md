@@ -75,8 +75,8 @@ connection, with 15 GB to download. For license reasons the kernel is compiled o
 > Safari with WebGL and WebGPU, OpenGL and most apps work. Ray tracing, mesh shaders and Metal 4 are not, so some apps and games draw wrong or
 > do not start. [How it works](docs/hardware.md#metal)
 
-**Which boards**: 8 and 16 GB work. 32 GB worked on one board that was upgraded from 8 GB. **4 GB will not work**: that is too little
-for this kernel, the installer stops with an error ([why](docs/install.md#requirements)).
+**Which boards**: 8, 16 and 32 GB work. **4 GB will not work**: that is too little for this kernel, the installer
+stops with an error ([why](docs/install.md#requirements)).
 
 ## Performance
 

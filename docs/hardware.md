@@ -34,9 +34,8 @@ The ID registers were read by a kernel module on each of the 8 cores and are ide
 
 - The UART is below 16 MiB, the UniXNU device tree generator does not accept such addresses. The kernel argument
   `geni-uart=0x884000` gives the address.
-- XNU gets 15 GiB: the kernel window is 11.75 GiB at `0x100000000`, the rest (pieces below 4 GiB and the upper bank) is attached page by
-  page (`owned_memory_outside_ranges`, `device/patches/xnu/upper-memory.patch`).
-  On a Q8B upgraded from 8 to 32 GB, XNU reports 31.04 GiB with the same kernel window (macOS build 26C91).
+- XNU gets 7, 15 or 31 GiB: the kernel window is at most 11.75 GiB at `0x100000000`, the rest (pieces below 4 GiB and the upper bank) is
+  attached page by page (`owned_memory_outside_ranges`, `device/patches/xnu/upper-memory.patch`).
 
 ## Boot
 
