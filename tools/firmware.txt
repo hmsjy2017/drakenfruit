@@ -10,3 +10,5 @@ e12b23ddc4b8d2d2a10a651a5d6fdcd00f60fcae884d2cf5dad17627211fcdfd q8b11/amss.bin 
 0c590881870d0e6e98fc7d393ce05690e09287933b1b535e935bf5d98b77713f q8b11/m3.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/ath11k/WCN6855/hw2.0/m3.bin
 e1b774b1feda4cab01f5a26089124059539fc31544ac34129dce45c8ff26d645 q8b11/regdb.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/ath11k/WCN6855/hw2.0/regdb.bin
 8d0931502da392529c4205226e8caf4ca1c8283c2a1b9e8c904c03442c617cb9 vpu20_p4_gen2_s6.mbn https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/qcom/vpu/vpu20_p4_gen2_s6.mbn?h=20261124
+4050dce9af4c940ffe0d853afb9ec54bb89d29a5bbac709f600a7d995552fc0f q8b11/rampatch_usb_00130201.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20250410/qca/rampatch_usb_00130201.bin
+59052bce0444fc35028aea8a854d31adb738a0ffd6ec5fbd4df54e6cf5475af8 q8b11/nvm_usb_00130201_gf.bin https://gitlab.com/kernel-firmware/linux-firmware/-/raw/20261124/qca/nvm_usb_00130201_gf.bin

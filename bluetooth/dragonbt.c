@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// Bluetooth daemon for MediaTek MT7922 (AMD RZ616): loads the firmware over USB and passes HCI packets between the module and the kernel
-// (device/package/DragonBluetooth.cpp). The firmware loading sequence follows btmtk.c of Linux.
+// Bluetooth daemon for MT7922 and NFA765. The USB loaders follow Linux btmtk.c and btusb.c.
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOCFPlugIn.h>
 #include <IOKit/IOKitLib.h>
@@ -22,6 +21,9 @@ struct ready { uint8_t address[6]; char firmware[58]; };   // same as in DragonB
 static IOUSBInterfaceInterface650 **interface, **voice;   // events and data, voice (SCO)
 static int control = -1;
 static uint8_t pipes[3];                 // interrupt (events), bulk in, bulk out
+static uint16_t packetSize[3];
+enum { MT7922 = 0xe0d8, NFA765 = 0xe0e3 };
+static int product;
 enum { kEvent, kIn, kOut };
 
 static IOReturn request(uint8_t type, uint8_t code, uint32_t reg, void *data, uint16_t length, uint32_t *done)
@@ -40,7 +42,7 @@ static uint32_t readRegister(uint32_t reg)
 static void command(uint16_t opcode, const void *data, uint8_t length)
 {
   uint8_t packet[258] = {opcode & 0xff, opcode >> 8, length};
-  memcpy(packet + 3, data, length);
+  if (length) memcpy(packet + 3, data, length);
   const IOReturn error = request(0x20, 0, 0, packet, 3 + length, NULL);
   if (error) FAIL("command %04x: %x", opcode, error);
 }
@@ -102,16 +104,77 @@ static void loadFirmware(struct ready *ready)
   free(image);
 }
 
+static void qcaControl(uint8_t type, uint8_t code, void *buf, uint16_t size)
+{
+  uint32_t done = 0;
+  IOReturn error = request(type, code, 0, buf, size, &done);
+  if (error || done != size) FAIL("QCA request %x: %x, %u of %u bytes", code, error, done, size);
+}
+
+static void qcaDownload(const char *path, size_t size, uint16_t header)
+{
+  FILE *file = fopen(path, "rb");
+  if (!file) FAIL("missing %s", path);
+  uint8_t *image = malloc(size);
+  if (!image || fread(image, 1, size, file) != size || fgetc(file) != EOF || ferror(file)) FAIL("invalid %s", path);
+  fclose(file);
+  qcaControl(0x40, 1, image, header);
+  usleep(20000);   // Endpoint 2 changes from ACL to firmware download.
+  for (size_t off = header; off < size;) {
+    uint32_t bytes = size - off > 4096 ? 4096 : (uint32_t)(size - off);
+    IOReturn error = (*interface)->WritePipeTO(interface, pipes[kOut], image + off, bytes, 3000, 3000);
+    if (error) FAIL("%s at %zu: %x", path, off, error);
+    off += bytes;
+  }
+  free(image);
+}
+
+static void loadQualcomm(struct ready *ready)
+{
+  struct version { uint32_t rom, patch, ram; uint8_t chip, platform; uint16_t flags; uint32_t reserved; } v;
+  uint8_t status;
+  qcaControl(0xc0, 9, &v, sizeof v);
+  if (v.rom != 0x00130201) FAIL("unsupported QCA ROM %x", v.rom);
+  qcaControl(0xc0, 5, &status, 1);
+  if (!(status & 0x80)) {
+    if (v.patch >= 0x81b9) FAIL("unexpected QCA patch %x", v.patch);
+    qcaDownload("/private/var/ngpu/fw/q8b11/rampatch_usb_00130201.bin", 162300, 40);
+    qcaControl(0xc0, 9, &v, sizeof v);
+    if (v.patch != 0x81b9) FAIL("QCA patch did not load: %x", v.patch);
+  }
+  // Only the GF variant without a board-specific NVM has been identified on this module.
+  if (v.ram != 0x400c1211 || ((v.flags >> 8) == 0x80 && (v.chip || v.platform)))
+    FAIL("unsupported QCA RAM %x, board %02x%02x", v.ram, v.chip, v.platform);
+  if (!(status & 0x40)) {
+    qcaDownload("/private/var/ngpu/fw/q8b11/nvm_usb_00130201_gf.bin", 6523, 4);
+    usleep(100000);   // WCN6855 resets after applying the NVM.
+  }
+  qcaControl(0xc0, 5, &status, 1);
+  if ((status & 0xc0) != 0xc0) FAIL("QCA not ready: %02x", status);
+  snprintf(ready->firmware, sizeof ready->firmware, "WCN6855 2.1 %04x", v.patch);
+}
+
+static io_service_t findInterface(int id, int number)
+{
+  CFMutableDictionaryRef match = IOServiceMatching("IOUSBHostInterface");
+  const int values[] = {0x0489, id, number, 1};
+  const CFStringRef keys[] = {CFSTR("idVendor"), CFSTR("idProduct"), CFSTR("bInterfaceNumber"), CFSTR("bConfigurationValue")};
+  for (int k = 0; k < 4; ++k) {
+    CFNumberRef value = CFNumberCreate(NULL, kCFNumberIntType, &values[k]);
+    CFDictionarySetValue(match, keys[k], value);
+    CFRelease(value);
+  }
+  return IOServiceGetMatchingService(kIOMainPortDefault, match);
+}
+
 static IOUSBInterfaceInterface650 **openInterface(int number)
 {
   IOUSBInterfaceInterface650 **interface = NULL;
   io_service_t service = 0;
   for (int i = 0; !service; ++i) {
-    CFMutableDictionaryRef match = IOServiceMatching("IOUSBHostInterface");
-    const int values[] = {0x0489, 0xe0d8, number, 1};
-    const CFStringRef keys[] = {CFSTR("idVendor"), CFSTR("idProduct"), CFSTR("bInterfaceNumber"), CFSTR("bConfigurationValue")};
-    for (int k = 0; k < 4; ++k) CFDictionarySetValue(match, keys[k], CFNumberCreate(NULL, kCFNumberIntType, &values[k]));
-    service = IOServiceGetMatchingService(kIOMainPortDefault, match);
+    if (product) service = findInterface(product, number);
+    else if ((service = findInterface(MT7922, number))) product = MT7922;
+    else if ((service = findInterface(NFA765, number))) product = NFA765;
     if (!service) sleep(i < 10 ? 1 : 10);        // there may be no module at all
   }
   IOCFPlugInInterface **plugin;
@@ -134,8 +197,9 @@ static void openDevice(void)
     uint8_t direction, number, type, interval;
     uint16_t size;
     if ((*interface)->GetPipeProperties(interface, i, &direction, &number, &type, &size, &interval)) continue;
-    if (type == kUSBInterrupt && direction == kUSBIn && !pipes[kEvent]) pipes[kEvent] = i;
-    if (type == kUSBBulk && !pipes[direction == kUSBIn ? kIn : kOut]) pipes[direction == kUSBIn ? kIn : kOut] = i;
+    if (!size || (type != kUSBBulk && !(type == kUSBInterrupt && direction == kUSBIn))) continue;
+    int slot = type == kUSBInterrupt ? kEvent : direction == kUSBIn ? kIn : kOut;
+    if (!pipes[slot]) { pipes[slot] = i; packetSize[slot] = size; }
   }
   if (!pipes[kEvent] || !pipes[kIn] || !pipes[kOut]) FAIL("USB: pipes missing");
 }
@@ -148,7 +212,7 @@ static uint32_t readPacket(int pipe, uint8_t *b, uint32_t *have, uint32_t used, 
   for (;;) {
     const uint32_t head = pipe == kEvent ? 2 : 4, size = *have < head ? UINT32_MAX : head + (pipe == kEvent ? b[2] : b[3] | b[4] << 8);
     if (*have >= size) { b[0] = pipe == kEvent ? 4 : 2; return 1 + size; }
-    uint32_t bytes = pipe == kEvent ? 16 : 512;
+    uint32_t bytes = packetSize[pipe];
     if (1 + *have + bytes > room) FAIL("USB: packet longer than allowed");
     const IOReturn error = (*interface)->ReadPipe(interface, pipes[pipe], b + 1 + *have, &bytes);
     if (error) FAIL("USB: input %d: %x", pipe, error);
@@ -322,7 +386,8 @@ int main(void)
   static uint8_t b[8192];
   setlinebuf(stderr);
   openDevice();
-  loadFirmware(&ready);
+  if (product == NFA765) loadQualcomm(&ready);
+  else loadFirmware(&ready);
   command(0x1009, NULL, 0);                      // the module's own address
   uint32_t used = 0;
   do used = readPacket(kEvent, event, &eventBytes, used, sizeof event); while (event[1] != 0x0e || event[4] != 0x09 || event[5] != 0x10);
@@ -352,7 +417,7 @@ int main(void)
       if (left && (p[0] < 1 || p[0] > 3)) FAIL("bluetoothd sent a packet of type %02x", p[0]);
       if (total > left) { memmove(b, p, left); have = left; if (left == sizeof b) FAIL("packet too long"); break; }
       // Scan without the filter of duplicates: MediaTek reports a neighbour once, and macOS takes it for gone in 30 s, AirDrop with it.
-      if (p[0] == 1 && p[3] >= 2 && p[2] == 0x20 && (p[1] == 0x0c || p[1] == 0x42)) b[at + 5] = 0;
+      if (product == MT7922 && p[0] == 1 && p[3] >= 2 && p[2] == 0x20 && (p[1] == 0x0c || p[1] == 0x42)) b[at + 5] = 0;
       if (p[0] == 1) command(p[1] | p[2] << 8, p + 4, p[3]);
       else if (p[0] == 2) { const IOReturn error = (*interface)->WritePipe(interface, pipes[kOut], (void *)(p + 1), (uint32_t)total - 1); if (error) FAIL("USB: output: %x", error); }
       else {

@@ -1,0 +1,19 @@
+name: NFA765 Bluetooth build
+on:
+  push:
+    branches: [ci/nfa765-bt-test]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: tools/build-bluetooth.sh
+      - run: codesign --verify --strict work/bluetooth/own/dragonbt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dragonbt
+          path: work/bluetooth/own/dragonbt
+          retention-days: 1
