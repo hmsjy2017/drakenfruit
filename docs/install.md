@@ -2,8 +2,8 @@
 
 ## Requirements
 
-- **Radxa Dragon Q8B with 8, 16 or 32 GB of memory**; of 8 GB macOS sees 7. 32 GB was tried on one board, upgraded from 8 GB: macOS boots
-  and sees 31 GiB. Nobody has tried a board sold with 32 GB. v0.6.1 and older use only 11.75 GiB of it. The 4 GB
+- **Radxa Dragon Q8B with 8, 16 or 32 GB of memory**; of 8 GB macOS sees 7. 32 GB was tried on one board, upgraded from 8 GB: macOS
+  sees 31 GiB, and a memory test of 24 GiB, sleep and Wi-Fi passed. Nobody has tried a board sold with 32 GB. v0.6.1 and older use only 11.75 GiB of it. The 4 GB
   version cannot work: the kernel lives in the memory above the address of 4 GiB, and that board has only 2 GiB there. The installer checks it.
 - **NVMe drive, 128 GB or larger**, in either M.2 M-key slot. It is erased. About 70 GB go to the system volumes and to a build directory
   that updates need; macOS gets the rest, at most 1 TiB.
