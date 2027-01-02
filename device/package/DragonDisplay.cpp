@@ -585,7 +585,7 @@ class DragonDisplay : public IOMobileFramebufferLegacy {
     void kickOnce() {
         if (!logicalPM || !connected || transferred) return;
         const OriginalLegacySwapRequest *request = pendingSwapRequest();
-        if (!request || !isValidated(request)) return;
+        if (!request || (!isValidated(request) && !validateSwap(request))) return;   // it may have lost its place in validated[]
         OSObject *surface = nullptr;
         memcpy(&surface, reinterpret_cast<const unsigned char *>(request) + kRequestSurfaces, sizeof(surface));
         transferred = true;

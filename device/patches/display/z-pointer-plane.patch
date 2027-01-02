@@ -65,7 +65,11 @@ takes many passes. The boot argument pointer-plane=0 brings that back.
 +    }
      void kickOnce() {
          unsigned enabled=1;PE_parse_boot_argn("offline-legacy-transfer",&enabled,sizeof(enabled));
-@@ -2974,4 +3006,9 @@
+@@ -2973,5 +3005,12 @@
+-        if(!request || !isValidated(request)){stat(4);return;}
++        // The pointer and the desktop come from two threads, which can take the same place in validated[]: the frame that lost it is
++        // validated again, or it would hold the queue for ever.
++        if(!request || (!isValidated(request) && !validateSwap(request))){stat(4);return;}
          if(presentNotDue(request))return;
          if(ml && kickOnceMultiLayer(request))return;
 +        if(pointerPlane() && !(layersUpdated(request)&1)) {   // the desktop stays: no copy, no waiting for what is being drawn

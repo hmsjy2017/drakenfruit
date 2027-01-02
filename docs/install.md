@@ -74,7 +74,9 @@ Erasing the drive without signing out first is fine: Setup Assistant did not ask
 update to 27.3.1 Setup Assistant offered to turn it on together with Activation Lock; what the lock does to this board was not tested, so
 better leave Find My off.
 
-iCloud Drive and Notes sync both ways. iCloud Keychain does not work. iMessage and FaceTime were not tested.
+iCloud Drive and Notes sync both ways. iCloud Keychain does not work. iMessage does not sign in: Apple's server refuses
+the registration (error 6001). The board sends it without the keys and the device certificate that come from the Secure Enclave. FaceTime was
+not tested.
 
 The system calls itself a Mac mini. Its serial number is derived from the number of the board's processor and does not belong to a real
 Mac. The board cannot produce Secure Enclave signatures, and Apple can see that. Signing in may get the account blocked, so do not use your
