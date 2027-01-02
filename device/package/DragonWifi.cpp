@@ -296,8 +296,6 @@ void work(void *, wait_result_t)
   const uint8_t *data;
   size_t size;
   if (prepare()) {
-    // The USB daemon only handles MT7922. Do not leave bluetoothd waiting for it.
-    if (gQualcomm) dragon_bluetooth_absent();
     unsigned tries = 0;
     const char *first = gQualcomm ? "ath11k/WCN6855/hw2.1/amss.bin" : "WIFI_RAM_CODE_MT7922_1.bin";
     while (firmware(first, &data, &size)) {

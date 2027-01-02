@@ -154,12 +154,12 @@ static void loadQualcomm(struct ready *ready)
   snprintf(ready->firmware, sizeof ready->firmware, "WCN6855 2.1 %04x", v.patch);
 }
 
-static io_service_t findInterface(int id, int number)
+static io_service_t findUSB(int id, int number)
 {
-  CFMutableDictionaryRef match = IOServiceMatching("IOUSBHostInterface");
+  CFMutableDictionaryRef match = IOServiceMatching(number < 0 ? "IOUSBHostDevice" : "IOUSBHostInterface");
   const int values[] = {0x0489, id, number, 1};
   const CFStringRef keys[] = {CFSTR("idVendor"), CFSTR("idProduct"), CFSTR("bInterfaceNumber"), CFSTR("bConfigurationValue")};
-  for (int k = 0; k < 4; ++k) {
+  for (int k = 0; k < (number < 0 ? 2 : 4); ++k) {
     CFNumberRef value = CFNumberCreate(NULL, kCFNumberIntType, &values[k]);
     CFDictionarySetValue(match, keys[k], value);
     CFRelease(value);
@@ -167,14 +167,41 @@ static io_service_t findInterface(int id, int number)
   return IOServiceGetMatchingService(kIOMainPortDefault, match);
 }
 
+// The WCN6855 enumerates as a wireless controller without interface children on 26C91.
+static void configureQualcomm(io_service_t service)
+{
+  IOCFPlugInInterface **plugin = NULL;
+  IOUSBDeviceInterface **device = NULL;
+  SInt32 score;
+  IOReturn error = IOCreatePlugInInterfaceForService(service, kIOUSBDeviceUserClientTypeID, kIOCFPlugInInterfaceID, &plugin, &score);
+  IOObjectRelease(service);
+  if (error || !plugin) FAIL("QCA USB device access: %x", error);
+  (*plugin)->QueryInterface(plugin, CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID), (void **)&device);
+  (*plugin)->Release(plugin);
+  if (!device) FAIL("QCA USB device interface missing");
+  error = (*device)->USBDeviceOpen(device);
+  if (!error) {
+    UInt8 config = 0;
+    error = (*device)->GetConfiguration(device, &config);
+    if (!error && !config) error = (*device)->SetConfiguration(device, 1);
+    (*device)->USBDeviceClose(device);
+  }
+  (*device)->Release(device);
+  if (error) fprintf(stderr, "QCA USB configuration: %x\n", error);
+}
+
 static IOUSBInterfaceInterface650 **openInterface(int number)
 {
   IOUSBInterfaceInterface650 **interface = NULL;
   io_service_t service = 0;
   for (int i = 0; !service; ++i) {
-    if (product) service = findInterface(product, number);
-    else if ((service = findInterface(MT7922, number))) product = MT7922;
-    else if ((service = findInterface(NFA765, number))) product = NFA765;
+    if (product) service = findUSB(product, number);
+    else if ((service = findUSB(MT7922, number))) product = MT7922;
+    else if ((service = findUSB(NFA765, number))) product = NFA765;
+    else {
+      io_service_t device = findUSB(NFA765, -1);
+      if (device) configureQualcomm(device);
+    }
     if (!service) sleep(i < 10 ? 1 : 10);        // there may be no module at all
   }
   IOCFPlugInInterface **plugin;
