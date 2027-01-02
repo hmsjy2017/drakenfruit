@@ -74,7 +74,7 @@ Erasing the drive without signing out first is fine: Setup Assistant did not ask
 update to 27.3.1 Setup Assistant offered to turn it on together with Activation Lock; what the lock does to this board was not tested, so
 better leave Find My off.
 
-iCloud Drive and Notes sync both ways. iCloud Keychain does not work. iMessage does not sign in: Apple's server refuses
+iCloud Drive, Notes and Passwords (iCloud Keychain) sync both ways. iMessage does not sign in: Apple's server refuses
 the registration (error 6001). The board sends it without the keys and the device certificate that come from the Secure Enclave. FaceTime was
 not tested.
 

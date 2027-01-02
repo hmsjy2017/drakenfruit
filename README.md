@@ -66,7 +66,7 @@ connection, with 15 GB to download. For license reasons the kernel is compiled o
 
 - Waking up from sleep by the network or Bluetooth: `sudo pmset -a sleep 0` keeps a board you use remotely awake
 - Updates from System Settings: they are blocked, run the installer again instead
-- iCloud Keychain and iMessage; FaceTime was not tested
+- iMessage; FaceTime was not tested
 - FileVault, Apple Pay and everything else that needs real hardware keys
 - Protected (FairPlay) video
 
