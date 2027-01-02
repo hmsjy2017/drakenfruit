@@ -17,6 +17,7 @@ Measured on the board in Linux (Radxa OS based on Ubuntu 26.04, kernel 7.0.11-10
 | Core start | PSCI 1.1 |
 | RAM | 14 GiB `0x80000000`-`0x3ffffffff` and 2 GiB `0x800000000`-`0x87fffffff`, with reserved holes |
 | NVMe | two M.2 slots: PCIe 2A `0x1c20000`, DBI `0x3c000000`, ECAM `0x500000000`, domain 0002; PCIe 3B `0x1c08000`, DBI `0x32000000`, domain 0005 |
+| microSD | SDCC2 `0x8804000`, SPI 207, clocks in GCC `0x114000`, SMMU stream 0x4e0, card detection on GPIO 131, power L9C, signals L6C |
 | Ethernet | PCIe 3A `0x1c10000`, DBI `0x34000000`; Toshiba TC956x `1179:0220`, two functions for two ports, QCA8081 PHYs (MDIO 0x1c) |
 | Console | `ttyMSM0`: GENI UART `0x884000`, SPI 583, 115200 8N1 |
 | GPU | Adreno `0x3d00000`, GMU `0x3d6a000`, SMMU `0x3da0000`; SPI 300 (GPU), 305 (GMU) |
@@ -25,7 +26,7 @@ Measured on the board in Linux (Radxa OS based on Ubuntu 26.04, kernel 7.0.11-10
 | CPU clocks | EPSS `0x18590000` (L3), `0x18591000` (A78C), `0x18592000` (X1C); the firmware keeps the maximum: 1689, 2438, 2995 MHz |
 | Memory bandwidth | RPMh votes through the apps RSC `0x18220000`+`0xd00`: MC0, SH0, ACV; copying is 1.5 times slower without them |
 | Temperature | TSENS `0xc263000`, `0xc265000` (cores), `0xc251000`, `0xc252000` (GPU) |
-| Fan | not in the Linux device tree; no OS controls it. It stops without the 5 V of GPIO 159 |
+| Fan | not in the Linux device tree; the firmware runs it, and [others](https://github.com/ctr54188/radxa-dragon-q8b-fan) control it through the ADSP, we do not. It stops without the 5 V of GPIO 159 |
 
 The ID registers were read by a kernel module on each of the 8 cores and are identical.
 
@@ -159,6 +160,12 @@ the system cannot create a key request (error -42966).
   the CPU does it for HDMI, whose planes cannot scale, and the planes themselves for USB-C.
 - Tested with a capture device whose EDID was switched between 1080p and 1440p, with sound playing and after sleep. Not tested: real monitors
   swapped by hand, a start without a monitor, and a USB-C monitor since this change.
+- 4K at 120 Hz needs HBR3 on four lanes, which many monitors admit only in the extended DPCD field `0x2200`, reduced blanking (1076 MHz, from a
+  DisplayID block of the EDID: the usual timing descriptor ends at 655 MHz) and the display controller at 600 MHz instead of 300, with the voltage
+  for it (`controllerSpeed` in `DragonDp.cpp`). The monitor starts in the mode it prefers, 120 Hz is chosen in the settings. Tested with the mode
+  added by hand: link to the HDMI converter trained, 120 frames a second, no underruns while six cores copied memory. **Not tested: a picture on a
+  real 4K 120 Hz monitor**; the DisplayID parser ran only on a made-up EDID. Televisions describe this mode with 1188 MHz, which does not fit
+  without compression (DSC): they stay at 60 Hz.
 
 ## USB-C: the second display
 
@@ -298,8 +305,7 @@ the system cannot create a key request (error -42966).
   a 1 Gbit/s transfer grew from 0.36 to 0.58 ms.
 - The MAC also cuts TCP packets into segments (TSO) and handles checksums. It releases the first descriptor of such a packet last, so the ring is
   free only when all the descriptors needed are.
-- We send no pause frames, Linux does. A board that sleeps or hangs takes no packets and would repeat them without end: in a test another device on
-  the same switch lost 40 % of its packets.
+- We send no pause frames, Linux does.
 - Tested: TCP and UDP, IPv4 and IPv6, fragments, 2 GB with a checksum both ways at once, sleep under traffic. Not tested: VLANs, links slower than
   2.5 Gbit/s with this version, both ports at once.
 
@@ -374,6 +380,16 @@ The combined kernel was tested on 26C91 with each card. NFA765, by its contribut
   It is constant and different on every board.
 - Signing in to iCloud wants `mac-address-wifi0` in `/chosen`, as the boot loader of a Mac leaves it; without it the error is
   `AAAbsintheError` -44006. It is made from the same number, so the board stays one device with any wireless module or none.
+
+## microSD
+
+- `DragonSd.cpp`, after `sdhci-msm.c` of Linux: UHS-I up to SDR104 (202 MHz, 1.8 V, sampling point found by tuning), 64-bit ADMA2, an interrupt per
+  transfer. If a card fails that way, it is started again at 3 V and 50 MHz. Without transfers for half a second its clock stops.
+- A card accepts 1.8 V only after a power cycle, and UEFI leaves it powered: the driver turns it off first.
+- Transfers stop before the system sleeps and go on after it: an interrupt of one in a sleeping kernel is a panic.
+- Tested with one 128 GB card: reading and writing 1 GiB against checksums from Linux, ejecting, sleep in the middle of reading and of writing.
+  95 MB/s reading and 54 writing, in Linux on the same card 77 and 41. Not tested: other cards, UHS modes below SDR104, putting a card in or
+  taking it out while the system runs.
 
 ## Disk
 

@@ -770,8 +770,9 @@ static inline void sheng_dp_rational_approx(uint64_t num, uint64_t den,
 static inline uint32_t sheng_dp_max_pclk_for_link(uint32_t link_rate_khz, uint8_t lanes)
 {
     // 8b/10b link bandwidth: link_rate_khz is already symbol rate (kSym/s = kBytes/s per lane);
-    // 24bpp RGB uses 3 bytes/pixel; keep 5% margin (divide by 3.15).
-    return (uint32_t)(((uint64_t)link_rate_khz * (uint64_t)lanes * 1000ULL) / 3150ULL);
+    // 24bpp RGB uses 3 bytes/pixel; keep 5% margin (divide by 3.15). The fastest link has no next one to go to, and
+    // 4K at 120 Hz with reduced blanking (1075.8 MHz) takes 99.6% of it.
+    return (uint32_t)(((uint64_t)link_rate_khz * (uint64_t)lanes * 1000ULL) / (link_rate_khz < 810000u ? 3150ULL : 3010ULL));
 }
 
 static inline uint32_t sheng_dp_choose_link_rate(const struct ShengDpTiming *m,
@@ -1250,6 +1251,34 @@ static inline void sheng_dp_edid_parse_dtd(struct ShengDpEdidInfo *info, const u
     sheng_dp_edid_add_mode(info, &m);
 }
 
+// DisplayID detailed timing, type I (10 kHz units) and VII (1 kHz): modes above 655 MHz do not fit a DTD.
+static inline void sheng_dp_displayid_parse_timing(struct ShengDpEdidInfo *info, const uint8_t d[20], uint32_t unit_khz)
+{
+    if (d[3] & 0x10u) return; // skip interlaced
+
+    struct ShengDpTiming m;
+    memset(&m, 0, sizeof(m));
+    const uint64_t khz = ((uint64_t)((uint32_t)d[0] | ((uint32_t)d[1] << 8) | ((uint32_t)d[2] << 16)) + 1ULL) * unit_khz;
+    if (khz > 2000000ULL) return;
+    m.pixel_clock_khz = (uint32_t)khz;
+    m.h_active        = (uint16_t)(sheng_dp_le16(d + 4) + 1u);
+    m.h_blank         = (uint16_t)(sheng_dp_le16(d + 6) + 1u);
+    m.h_front_porch   = (uint16_t)((sheng_dp_le16(d + 8) & 0x7fffu) + 1u);
+    m.h_sync_width    = (uint16_t)(sheng_dp_le16(d + 10) + 1u);
+    m.v_active        = (uint16_t)(sheng_dp_le16(d + 12) + 1u);
+    m.v_blank         = (uint16_t)(sheng_dp_le16(d + 14) + 1u);
+    m.v_front_porch   = (uint16_t)((sheng_dp_le16(d + 16) & 0x7fffu) + 1u);
+    m.v_sync_width    = (uint16_t)(sheng_dp_le16(d + 18) + 1u);
+    m.h_sync_neg      = (d[9] & 0x80u) ? 0u : 1u;
+    m.v_sync_neg      = (d[17] & 0x80u) ? 0u : 1u;
+    const uint64_t denom = ((uint64_t)m.h_active + m.h_blank) * ((uint64_t)m.v_active + m.v_blank);
+    if (!denom) return;
+    const uint64_t hz = (khz * 1000ULL + denom / 2ULL) / denom;
+    if (hz > 0xffffu) return;
+    m.refresh_hz = (uint16_t)hz;
+    sheng_dp_edid_add_mode(info, &m);
+}
+
 static inline int sheng_dp_edid_parse(const uint8_t *edid, uint32_t len, struct ShengDpEdidInfo *out)
 {
     if (!out) return 0;
@@ -1290,6 +1319,14 @@ static inline int sheng_dp_edid_parse(const uint8_t *edid, uint32_t len, struct 
     for (uint32_t blk = 1u; (blk + 1u) * 128u <= len; ++blk) {
         const uint8_t *x = edid + blk * 128u;
         if (!sheng_dp_edid_checksum_ok(x)) continue;
+        if (x[0] == 0x70u) { // DisplayID: blocks of a tag, a revision and a length
+            const unsigned end = 5u + (x[2] < 121u ? x[2] : 121u);
+            for (unsigned pos = 5u; pos + 3u <= end && pos + 3u + x[pos + 2u] <= end; pos += 3u + x[pos + 2u]) {
+                if (x[pos] != 0x03u && x[pos] != 0x22u) continue;
+                for (unsigned t = 0u; t + 20u <= x[pos + 2u]; t += 20u)
+                    sheng_dp_displayid_parse_timing(out, x + pos + 3u + t, x[pos] == 0x03u ? 10u : 1u);
+            }
+        }
         if (x[0] == 0x02u && x[2] >= 4u && x[2] <= 127u) {
             if (x[3] & 0x40u) {
                 out->audio_supported = 1u;

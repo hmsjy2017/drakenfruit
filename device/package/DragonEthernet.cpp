@@ -166,7 +166,7 @@ class Tc956x {
     return mac(0x204) & 0xffff;
   }
 
-  // Under load the link must not sleep: while it wakes, the 32 KiB queue fills up and packets are lost here or, after our pause frame, in the switch.
+  // Under load the link must not sleep: while it wakes, the 32 KiB queue fills up and packets are lost.
   void keepAwake(bool on) const { awake = on; pcie->dbi.update(0x80, 3, on ? 0 : 2); }
 
 public:
@@ -223,7 +223,7 @@ public:
     mac(0x1100, 0x007f000a);                                              // queues: 32 KiB, store and forward
     mac(0x1150, 0x000e000c); mac(0x1140, 0x007f00a0);
     mac(0xa0, 2);
-    mac(0x70, 0); mac(0x90, 1);                                           // no pause frames: a sleeping or hung board sends them without end, and the switch stalls for everybody
+    mac(0x70, 0); mac(0x90, 1);                                           // no pause frames
     mac(0x08, 1u << 4);                                                   // all multicast packets
     mac(0x300, 1u << 31 | address[4] | address[5] << 8);   // the address is latched by the write of the low part
     mac(0x304, address[0] | address[1] << 8 | address[2] << 16 | uint32_t(address[3]) << 24);

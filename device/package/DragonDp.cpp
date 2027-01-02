@@ -4,8 +4,12 @@
 // msm/dp), structure taken from ShengDp.cpp (UniXNU-sheng, 82b9ecf). On USB-C the PHY goes to DisplayPort entirely: with two lanes USB 3
 // does not come up next to it, USB 2 works.
 #include "DragonDp.h"
+#include "QcomRpmh.h"
 #include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
+
+extern "C" bool dragon_rpmh_find(const char *const *names, QcomRpmhResource *out, unsigned count);
+extern "C" void dragon_rpmh_vote(const uint32_t *address, const uint32_t *value, unsigned count);
 
 namespace {
 typedef volatile uint32_t *Regs;
@@ -18,7 +22,7 @@ const struct Connector {
   {0x8903000, 0xae98000, 0x110000, 47, 48, 0x20a0, 0x2084, 0x2088, 0x2078, 0x22d0, 0x2268, 0x2280, 0x2250, 2, 4},
   {0xaec2000, 0xae9a000, 0, 0, 0, 0x20a4, 0x2090, 0x2094, 0x207c, 0x22e8, 0x2284, 0x229c, 0x2208, 3, 6}}, *gAt = kConnectors;
 Regs gClocks, gMaps[3][5], gPhy, gDp, gGcc, gSelect, gEnable;   // DISPCC, all ports, the selected port
-struct Link { unsigned lanes, calibration; uint32_t rate; uint8_t caps[16]; } gLinks[3], *gLink = gLinks;
+struct Link { unsigned lanes, calibration; uint32_t rate; uint8_t caps[16]; bool fast; } gLinks[3], *gLink = gLinks;
 Regs gBridge;                                             // power of the HDMI converter, GPIO 159
 
 const uint32_t kTxs[2][2] = {{0x400, 0xa00}, {0x200, 0x600}};
@@ -72,6 +76,23 @@ void source(uint32_t rcg, uint32_t config)
   set(gClocks, rcg + 4, config);
   set(gClocks, rcg, get(gClocks, rcg) | 1);
   wait(gClocks, rcg, 1, 0);
+}
+// The firmware leaves the display controller at 300 MHz: with two pixels per clock enough for 4K at 60 Hz. More needs 600 MHz and, for it,
+// the highest voltage of the rail; the path to memory stays at its maximum after that.
+void controllerSpeed(bool fast)
+{
+  gLink->fast = fast;
+  for (const Link &l : gLinks) fast |= l.fast;
+  const bool now = (get(gClocks, 0x20f8) & 31) == 1;
+  static const char *const names[] = {"mmcx.lvl", "MM0"};
+  QcomRpmhResource found[2];
+  uint32_t level = 0;
+  if (fast == now || !dragon_rpmh_find(names, found, 2) || qcom_rpmh_level_index(&found[0], fast ? 0x1a0 : 0x100, &level)) return;
+  const uint32_t address[2] = {found[0].address, found[1].address}, value[2] = {level, 0x6fffffff};
+  if (fast) dragon_rpmh_vote(address, value, 2);
+  source(0x20f4, fast ? 0x401 : 0x403);
+  if (!fast) dragon_rpmh_vote(address, value, 1);
+  IOLog("DragonDp: display controller at %u MHz, %x\n", fast ? 600 : 300, get(gClocks, 0x20f8));
 }
 
 // ---- AUX ----
@@ -127,6 +148,14 @@ bool talk(bool native, bool reading, uint32_t address, uint8_t *data, unsigned s
 }
 bool dpcdRead(uint32_t at, uint8_t *data, unsigned size) { return talk(true, true, at, data, size); }
 bool dpcdWrite(uint32_t at, uint8_t value) { return talk(true, false, at, &value, 1); }
+bool capabilities()
+{
+  uint8_t *caps = gLink->caps, more[16];
+  if (!dpcdRead(0, caps, 16)) return false;
+  // Many monitors admit HBR3 only in the extended field, the first one is for old sources.
+  if (caps[14] & 0x80 && dpcdRead(0x2200, more, 16) && more[0] >= caps[0]) memcpy(caps, more, 16);
+  return true;
+}
 
 bool describe(ShengDpEdidInfo *info, uint32_t *serial)
 {
@@ -146,7 +175,7 @@ out:
   *serial = sheng_dp_le32(edid + 12);
   // The screen is driven as two halves, each of even width.
   ShengDpDpcdCaps caps;
-  const uint32_t limit = sheng_dp_dpcd_parse(gLink->caps, &caps) ? IOMin(600000u, sheng_dp_max_pclk_for_link(caps.max_link_rate_khz, caps.max_lanes)) : 600000;
+  const uint32_t limit = sheng_dp_dpcd_parse(gLink->caps, &caps) ? sheng_dp_max_pclk_for_link(caps.max_link_rate_khz, caps.max_lanes) : 600000;
   unsigned kept = 0;
   for (unsigned i = 0; i < info->mode_count; ++i) {
     ShengDpDpuPlan plan;
@@ -335,6 +364,7 @@ bool stream(const ShengDpTiming &m)
   ShengDpTuParams unit;
   uint32_t top = 1, bottom = 1;
   if (!sheng_dp_calc_tu(&m, gLink->rate, uint8_t(gLink->lanes), &unit)) return false;
+  controllerSpeed(m.pixel_clock_khz > 600000);
   sheng_dp_rational_approx(m.pixel_clock_khz / 2, gLink->rate == 162000 ? 810000 : 1350000, 0xffff, 0xffff, &top, &bottom);   // two pixels per clock
   set(gClocks, gAt->pixelSource + 8, top);
   set(gClocks, gAt->pixelSource + 12, ~(bottom - top) & 0xffff);
@@ -383,7 +413,7 @@ bool dragon_dp_live(void)
 bool dragon_dp_describe(ShengDpEdidInfo *info, uint32_t *serial)
 {
   dpcdWrite(0x600, 1);
-  dpcdRead(0, gLink->caps, sizeof gLink->caps);
+  capabilities();
   return describe(info, serial);
 }
 // The converter reads the EDID of a monitor once; it takes a second to come back. Only for a moment: the same 5 V feed the fan.
@@ -436,7 +466,7 @@ bool dragon_dp_connect(bool reverse, unsigned lanes, ShengDpEdidInfo *info, uint
   IOSleep(20);
   dpcdWrite(0x600, 1);                        // after dragon_dp_sleep()
   ShengDpDpcdCaps caps;
-  if (!dpcdRead(0, gLink->caps, sizeof gLink->caps) || !sheng_dp_dpcd_parse(gLink->caps, &caps)) { IOLog("DragonDp: the monitor does not answer on AUX\n"); return false; }
+  if (!capabilities() || !sheng_dp_dpcd_parse(gLink->caps, &caps)) { IOLog("DragonDp: the monitor does not answer on AUX\n"); return false; }
   if (!describe(info, serial) || !info->mode_count) { IOLog("DragonDp: EDID not read\n"); return false; }
   gLink->lanes = IOMin(lanes, unsigned(caps.max_lanes));
   const ShengDpTiming wanted = *mode;            // the mode asked for, if the monitor has it

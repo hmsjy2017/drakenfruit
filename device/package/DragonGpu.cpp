@@ -850,7 +850,13 @@ extern "C" int64_t dragon_scm(uint32_t service, uint32_t command, uint64_t info,
     return r.status ? r.status : int64_t(r.value);
 }
 extern "C" bool dragon_rpmh_find(const char *const *names, QcomRpmhResource *out, unsigned count) {return resources(names, out, count);}
-extern "C" void dragon_rpmh_vote(const uint32_t *address, const uint32_t *value, unsigned count) {vote(address, value, count);}
+extern "C" void dragon_rpmh_vote(const uint32_t *address, const uint32_t *value, unsigned count)
+{
+    static bool busy;                                  // the video decoder and the microSD slot share one command set
+    while (__atomic_exchange_n(&busy, true, __ATOMIC_ACQUIRE)) IOSleep(1);
+    vote(address, value, count);
+    __atomic_store_n(&busy, false, __ATOMIC_RELEASE);
+}
 
 extern "C" void dragon_gpu_start(void)
 {

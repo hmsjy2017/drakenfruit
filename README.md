@@ -52,9 +52,9 @@ connection, with 15 GB to download. For license reasons the kernel is compiled o
 - **CPU and memory**: all 8 cores, the fast ones first; 15 of 16 GiB
 - **Graphics**: [native Metal driver](docs/hardware.md#metal), OpenGL 4.1, WebGL, WebGPU, desktop at 60 fps, screen recording
 - **Video**: [hardware decoding](docs/hardware.md#video) of H.264, HEVC and VP9 and encoding of H.264 and HEVC up to 4K at 60 fps, in Safari and everything else that uses VideoToolbox
-- **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), both with hot plug; they sleep when macOS turns the display off
+- **Displays**: HDMI (tried 1080p and 1440p) and one USB-C monitor on either port (tried 4K), both with hot plug; 4K at 120 Hz is there, but [not tried on a real monitor](docs/hardware.md#display); they sleep when macOS turns the display off
 - **Sound**: HDMI, USB-C monitors, 3.5 mm headphones and headsets with a microphone and buttons, Bluetooth
-- **Ports**: NVMe, USB, both Ethernet ports
+- **Ports**: NVMe, microSD, USB, both Ethernet ports
 - **Wireless**, with the module above: Wi-Fi, Bluetooth, AirDrop both ways, location and the automatic time zone
 - **Apple Account** in the App Store and in System Settings, with iCloud Drive and Notes ([details](docs/install.md#apple-account))
 - **Sleep** from the Apple menu, by the power button and after idle time; a USB keyboard, a mouse or the power button wakes the board. Asleep it takes 6.7 W and the fan stops

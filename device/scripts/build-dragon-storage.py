@@ -43,9 +43,9 @@ osx.write_text('#include <TargetConditionals.h>\n#undef TARGET_OS_OSX\n#define T
 
 record = json.loads((TREE / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json')
                     .read_text().strip().rstrip(','))
-includes = ['-I', str(out / 'headers/include'), '-I', str(TREE / '.cache/xnu-work/osfmk')]
+includes = ['-I', str(out / 'headers/include'), '-I', str(TREE / '.cache/xnu-work/osfmk'), '-I', str(DEVICE / 'vendor/sm8550')]
 objects = []
-for source in (base, DEVICE / 'package/DragonNvme.cpp'):
+for source in (base, DEVICE / 'package/DragonNvme.cpp', DEVICE / 'package/DragonSd.cpp'):
     output = out / (source.stem + '.o')
     command = build.compile_command(record, source, output, includes, ['-include', str(osx), *(['-Wno-error'] if source == base else [])])
     result = subprocess.run(command, cwd=record['directory'], text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

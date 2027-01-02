@@ -485,6 +485,8 @@ extern "C" int native_verified_block_manifest_sha384(dev_t device, const char *u
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void dragon_storage_base_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
 extern "C" void dragon_storage_nvme_init(void) __asm__("__GLOBAL__sub_I_DragonNvme.cpp");
+extern "C" void dragon_storage_sd_init(void) __asm__("__GLOBAL__sub_I_DragonSd.cpp");
+void dragonSdStart(IOService *provider);
 
 static const OSMetaClass *storageParent;
 extern "C" const OSMetaClass *native_source_storage_parent(void)
@@ -595,6 +597,7 @@ extern "C" void native_source_storage_start(void)
   if (!handle) panic("DragonNvme: preModLoad");
   dragon_storage_base_init();
   dragon_storage_nvme_init();
+  dragon_storage_sd_init();
   if (OSMetaClass::postModLoad(handle) != kOSReturnSuccess) panic("DragonNvme: postModLoad");
 
   OSDictionary *matching = IOService::serviceMatching("IOPlatformExpertDevice");
@@ -609,4 +612,5 @@ extern "C" void native_source_storage_start(void)
     gDisks[i] = disk;
     if (!disk->start(provider)) { IOLog("DragonNvme: no disk in slot %u\n", i); disk->detach(provider); }
   }
+  dragonSdStart(provider);
 }

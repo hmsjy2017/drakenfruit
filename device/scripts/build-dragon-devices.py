@@ -601,7 +601,7 @@ for src in [*sorted(ADSP.glob('*.c*')), VENDOR.parents[1] / 'package/DragonAdspF
         recipe = 'bsd/DEVELOPMENT/vfs_vnops.o.json' if src.stem in ('DragonAdspFile', 'qbt_tty') else 'osfmk/DEVELOPMENT/startup.o.json'
         compile_c(src, ADSP_OUT / f'{src.stem}.o', recipe, adsp_flags)
     input_objects.append(ADSP_OUT / f'{src.stem}.o')
-compile_cpp(VENDOR.parents[1] / 'package/DragonDp.cpp', ADSP_OUT / 'DragonDp.o', ('-I', str(VENDOR)))
+compile_cpp(VENDOR.parents[1] / 'package/DragonDp.cpp', ADSP_OUT / 'DragonDp.o', ('-I', str(VENDOR), '-I', str(VENDOR.parent / 'sm8550')))
 input_objects.append(ADSP_OUT / 'DragonDp.o')
 WIFI = VENDOR.parents[2] / 'Ath12kWifi'
 for name in ('DragonCodec', 'DragonWifi', 'DragonBluetooth'):
