@@ -124,8 +124,11 @@ the system cannot create a key request (error -42966).
   translates GL IR shaders.
 - Windows: Apple's kernel holds the front and back buffers of a window surface, here the plug-in does (`NBGLDrawable`); AppKit takes the
   front one in the same process. WebGL in Safari works through Metal.
-- Tessellation and some geometry shaders take the renderer's software path. A `GL_SAMPLES_PASSED` query with multisampling counts pixels,
-  not samples. Everything else was compared with an M1; colors differ in the lowest bit.
+- Tessellation runs on the GPU with the native driver: 64 patches at level 64 take 1 ms, on the CPU they took 220 ms. Isolines, `point_mode` and
+  tessellation followed by a geometry shader take the renderer's software path, on an M1 too. With the driver through Vulkan all
+  tessellation does.
+- A `GL_SAMPLES_PASSED` query with multisampling counts pixels, not samples. Everything else was compared with an M1; colors differ in the
+  lowest bit.
 
 ## Display
 
